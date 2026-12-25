@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+<symbol id="stack" viewBox="0 0 116 94">
+  <defs>
+    <linearGradient id="blue" x1="0" x2="1" y2=".9"><stop stop-color="#a5d3ff"/><stop offset="1" stop-color="#4572ff"/></linearGradient>
+    <linearGradient id="plate"><stop stop-color="#76a2ff"/><stop offset=".52" stop-color="#4968ff"/><stop offset="1" stop-color="#89b6ff"/></linearGradient>
+    <g id="board">
+      <path d="M15 33v8q0 3 4 5l33 18q6 3 12 0l33-18q4-2 4-5v-8Z" fill="url(#plate)"/>
+      <path d="m19 28 33-18q6-3 12 0l33 18q8 4 0 9L64 55q-6 3-12 0L19 37q-8-5 0-9Z" fill="url(#blue)" stroke="#e2f2ff" stroke-width="1.2"/>
+    </g>
+  </defs>
+  <ellipse cx="58" cy="72" rx="43" ry="14" fill="#4360dd" opacity=".06"/>
+  <use href="#board" y="24" opacity=".24"/>
+  <use href="#board" y="12" opacity=".53"/>
+  <use href="#board"/>
+  <path d="m45 32 13-7 13 7-13 7z" fill="none" stroke="#fff" stroke-width="2" opacity=".9"/>
+</symbol>
+<symbol id="container" viewBox="0 0 116 94">
+  <defs>
+    <linearGradient id="contTop" x2="1" y2="1"><stop stop-color="#b9f3ff"/><stop offset="1" stop-color="#5fb8ff"/></linearGradient>
+    <linearGradient id="contSide" x1="0" x2="1" y2=".4"><stop stop-color="#3995fd"/><stop offset="1" stop-color="#77d1fc"/></linearGradient>
+  </defs>
+  <path d="m5 59 56-29 49 29-58 32Z" fill="#2da0ef" opacity=".1"/>
+  <path d="m9 34 55-27 39 20-54 28Z" fill="url(#contTop)"/>
+  <path d="m49 55 54-28v33L49 87Z" fill="url(#contSide)"/>
+  <path d="m9 34 40 21v32L9 67Z" fill="#509cf9"/>
+  <g fill="none" stroke-linejoin="round" stroke-width="1.5">
+   <path d="M9 34 49 55l54-28M49 55v32" stroke="#d5f6ff"/>
+   <path d="m15 42 28 15v22L15 65Zm14 8v22" stroke="#ace9ff"/>
+   <path d="M21 47v19m15-11v19" stroke="#d7f5ff"/>
+   <path d="M56 56v22m7-26v22m7-26v22m7-25v22m7-26v22m7-25v22m7-26v22" stroke="#a3e5ff" stroke-width="2.5"/>
+   <path d="m22 32 26-13m-17 18 26-13m-17 18 26-13m-17 18 26-13" stroke="white" opacity=".35"/>
+  </g>
+</symbol>
+<symbol id="desktop" viewBox="0 0 116 94">
+  <defs>
+    <linearGradient id="purple" x1=".4" x2=".7" y2="1"><stop stop-color="#e2d7ff"/><stop offset="1" stop-color="#9d89f9"/></linearGradient>
+    <linearGradient id="screen" x2=".4" y2=".95"><stop stop-color="#c4abfc"/><stop offset="1" stop-color="#755df6"/></linearGradient>
+  </defs>
+  <ellipse fill="#8975dd" opacity=".12" cx="59" cy="78" rx="37" ry="11"/>
+  <path d="m34 77 26-10 27 8-27 12Z" fill="#af9cfb"/>
+  <path d="M34 75 60 65l27 8-27 12Z" fill="url(#purple)"/>
+  <path d="m48 61 17 6v11l-17-5z" fill="#8772f6"/>
+  <path d="m65 67 6-4v12l-6 3z" fill="#baa5fc"/>
+  <path d="M21 10q0-5 7-4l68 18q6 1 6 7v42q0 6-7 7L25 58Z" fill="#8269eb"/>
+  <path d="M15 14q0-7 7-6l68 18q6 2 6 8v42q0 6-6 4L21 62q-6-1-6-7Z" fill="url(#purple)" stroke="#e4dcff" stroke-width="1.4"/>
+  <path d="M20 14 91 33V70L20 52Z" fill="url(#screen)"/>
+  <g stroke="#fff" stroke-linejoin="round" stroke-width="1.8" fill="#d7c6ff" fill-opacity=".34">
+   <path d="m46 34 11-3 12 9-10 4z"/>
+   <path d="M46 34v12l13 10 10-5V40M59 44v12" fill="none"/>
+  </g>
+  <circle fill="#fff" cx="55" cy="66" r="1.8"/>
+</symbol>
+<symbol id="disk" viewBox="0 0 116 94">
+  <defs>
+   <linearGradient id="aqua" x1="0" x2="1"><stop stop-color="#86e8e5"/><stop offset=".52" stop-color="#2bc0b2"/><stop offset="1" stop-color="#69dad7"/></linearGradient>
+   <linearGradient id="aquaTop" y1="0" y2="1" x1="0" x2="1"><stop stop-color="#b3f5ea"/><stop offset="1" stop-color="#5bd2c8"/></linearGradient>
+   <g id="drive">
+     <path fill="url(#aqua)" d="M22 24v14a36 15 0 1 0 72 0V24Z"/>
+     <ellipse fill="url(#aquaTop)" cx="58" cy="24" rx="36" ry="15" stroke="#d7fbf6" stroke-width="1.4"/>
+     <circle fill="#eeffff" cx="80" cy="42" r="1.8"/><circle fill="#eeffff" cx="86" cy="39" r="1.8"/>
+   </g>
+  </defs>
+  <ellipse fill="#209882" opacity=".08" cx="58" cy="73" rx="41" ry="16"/>
+  <use href="#drive" y="31" opacity=".58"/><use href="#drive" y="16" opacity=".8"/><use href="#drive"/>
+  <ellipse fill="none" cx="58" cy="24" rx="13" ry="5" stroke="#e8ffff" stroke-width="1.6"/>
+</symbol>
+</svg>

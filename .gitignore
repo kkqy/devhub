@@ -1,0 +1,11 @@
+.tmp/
+data/
+images/*
+!images/.gitkeep
+.env
+/devhub
+/dist/
+/devhub-worker
+/devhub-vm
+*.exe
+*.test

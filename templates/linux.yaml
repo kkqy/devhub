@@ -1,0 +1,8 @@
+name: Linux 开发环境
+description: 一台独立的 Ubuntu 容器，适合命令行和服务端测试。
+machines:
+  - role: server
+    kind: container
+    image: ubuntu:24.04
+    cpu: 2
+    memory: 2048

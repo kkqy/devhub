@@ -1,0 +1,15 @@
+name: 跨平台联调
+description: Ubuntu 服务端和 Windows 桌面。需要准备 Windows 磁盘镜像。
+machines:
+  - role: server
+    kind: container
+    image: ubuntu:24.04
+    cpu: 2
+    memory: 2048
+  - role: client
+    kind: vm
+    os: windows
+    image: windows.qcow2
+    firmware: uefi
+    cpu: 4
+    memory: 8192

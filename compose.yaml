@@ -1,0 +1,40 @@
+services:
+  devhub:
+    image: devhub-server:local
+    build:
+      context: .
+      target: server
+    depends_on:
+      - runtime
+    restart: unless-stopped
+    ports:
+      - "${DEVHUB_BIND:-127.0.0.1:8080}:8080"
+    environment:
+      DEVHUB_LISTEN: 0.0.0.0:8080
+      DEVHUB_TOKEN: "${DEVHUB_TOKEN:-}"
+      DEVHUB_RUNTIME_SOCKET: /run/devhub/runtime.sock
+    volumes:
+      - control:/run/devhub:ro
+
+  runtime:
+    image: devhub-runtime:local
+    build:
+      context: .
+      target: runtime
+    restart: unless-stopped
+    stop_grace_period: 60s
+    environment:
+      DEVHUB_RUNTIME_SOCKET: /run/devhub/runtime.sock
+      DEVHUB_WORKER: /devhub-worker
+      DEVHUB_DATA: /data
+      DEVHUB_TEMPLATES: /templates
+      DEVHUB_IMAGES: /images
+      DEVHUB_VM_IMAGE: devhub-runtime:local
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - control:/run/devhub
+      - ./templates:/templates:ro
+      - ./images:/images:ro
+      - ./data:/data
+volumes:
+  control:

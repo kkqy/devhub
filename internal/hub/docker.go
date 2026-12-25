@@ -1,0 +1,342 @@
+package hub
+
+import (
+	"archive/tar"
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	envLabel  = "devhub.environment"
+	roleLabel = "devhub.role"
+	kindLabel = "devhub.kind"
+)
+
+type Docker struct {
+	socket, images, vm, worker string
+	client                     *http.Client
+	counters                   map[string]cpuCount
+	cpu                        cpuCount
+}
+
+func NewDocker(socket, images, vm, worker string) *Docker {
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", socket)
+	}}
+	return &Docker{socket: socket, images: images, vm: vm, worker: worker, client: &http.Client{Transport: transport}}
+}
+
+type engineError struct {
+	code    int
+	message string
+}
+
+func (e *engineError) Error() string { return e.message }
+func notFound(err error) bool        { var e *engineError; return errors.As(err, &e) && e.code == 404 }
+
+func (d *Docker) request(ctx context.Context, method, path string, body any) (io.ReadCloser, error) {
+	var r io.Reader
+	mime := "application/json"
+	if raw, ok := body.(io.Reader); ok {
+		r, mime = raw, "application/x-tar"
+	} else if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://docker/v1.44"+path, r)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", mime)
+	resp, err := d.client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("无法连接 Docker 引擎，请检查服务和套接字权限")
+	}
+	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		var failure struct{ Message string }
+		_ = json.NewDecoder(resp.Body).Decode(&failure)
+		return nil, &engineError{resp.StatusCode, cmp.Or(failure.Message, resp.Status)}
+	}
+	return resp.Body, nil
+}
+
+func (d *Docker) api(ctx context.Context, method, path string, in, out any) error {
+	r, err := d.request(ctx, method, path, in)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if out == nil {
+		_, err = io.Copy(io.Discard, r)
+		return err
+	}
+	return json.NewDecoder(r).Decode(out)
+}
+
+func (d *Docker) List(ctx context.Context) ([]Instance, error) {
+	var containers []struct {
+		ID, Image, State, Status string
+		Names                    []string
+		Labels                   map[string]string
+		Created                  int64
+		NetworkSettings          struct {
+			Networks map[string]struct{ IPAddress string }
+		}
+		Ports []struct {
+			IP, Type                string
+			PublicPort, PrivatePort int
+		}
+	}
+	err := d.api(ctx, "GET", "/containers/json?all=1", nil, &containers)
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]Instance, 0, len(containers))
+	for _, c := range containers {
+		m := Instance{ID: c.ID, Name: c.ID, State: c.State, Status: c.Status, Image: c.Image, Created: time.Unix(c.Created, 0), Kind: cmp.Or(c.Labels[kindLabel], "container"), Role: c.Labels[roleLabel], Environment: c.Labels[envLabel]}
+		if len(c.Names) > 0 {
+			m.Name = strings.TrimPrefix(c.Names[0], "/")
+		}
+		for _, health := range []string{"healthy", "unhealthy", "starting"} {
+			if strings.Contains(c.Status, "("+health+")") || strings.Contains(c.Status, "(health: "+health+")") {
+				m.Health = health
+			}
+		}
+		for network, endpoint := range c.NetworkSettings.Networks {
+			if m.Network == "" || network == "devhub-"+m.Environment {
+				m.Network = network
+				m.IP = endpoint.IPAddress
+			}
+		}
+		for _, p := range c.Ports {
+			port := fmt.Sprintf("%d/%s", p.PrivatePort, p.Type)
+			if p.PublicPort != 0 {
+				port = net.JoinHostPort(p.IP, strconv.Itoa(p.PublicPort)) + " → " + port
+			}
+			m.Ports = append(m.Ports, port)
+		}
+		nodes = append(nodes, m)
+	}
+	return nodes, nil
+}
+
+func (d *Docker) Network(ctx context.Context, env string) (string, error) {
+	var network struct{ ID string }
+	err := d.api(ctx, "POST", "/networks/create", map[string]any{
+		"Name": "devhub-" + env, "Driver": "bridge", "Labels": map[string]string{envLabel: env},
+	}, &network)
+	return network.ID, err
+}
+
+func (d *Docker) RemoveNetwork(ctx context.Context, id, env string) error {
+	var network struct {
+		ID     string
+		Labels map[string]string
+	}
+	err := d.api(ctx, "GET", "/networks/"+id, nil, &network)
+	if notFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if network.ID != id || network.Labels[envLabel] != env {
+		return errors.New("网络不属于当前环境")
+	}
+	return d.api(ctx, "DELETE", "/networks/"+id, nil, nil)
+}
+
+func (d *Docker) ensureImage(ctx context.Context, image string) error {
+	err := d.api(ctx, "GET", "/images/"+url.PathEscape(image)+"/json", nil, nil)
+	if !notFound(err) {
+		return err
+	}
+	repo, tag := image, "latest"
+	if before, after, found := strings.Cut(image, "@"); found {
+		repo, tag = before, after
+	} else if i := strings.LastIndex(image, ":"); i > strings.LastIndex(image, "/") {
+		repo, tag = image[:i], image[i+1:]
+	}
+	response, err := d.request(ctx, "POST", "/images/create?fromImage="+url.QueryEscape(repo)+"&tag="+url.QueryEscape(tag), nil)
+	if err != nil {
+		return fmt.Errorf("拉取镜像 %s 失败，%w", image, err)
+	}
+	defer response.Close()
+	decoder := json.NewDecoder(response)
+	for {
+		var msg struct{ Error string }
+		if err := decoder.Decode(&msg); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		if msg.Error != "" {
+			return errors.New(msg.Error)
+		}
+	}
+}
+
+// Docker 解析绑定目录时使用的是宿主机路径。Compose 部署时从运行端自身的挂载信息获取它。
+func (d *Docker) imageSource(ctx context.Context, file string) (string, error) {
+	if _, err := os.Stat(filepath.Join(d.images, file)); err != nil {
+		return "", fmt.Errorf("未找到磁盘镜像 %s", file)
+	}
+	if _, err := os.Stat("/.dockerenv"); err == nil {
+		name, _ := os.Hostname()
+		var self struct {
+			Mounts []struct{ Source, Destination string }
+		}
+		if err := d.api(ctx, "GET", "/containers/"+name+"/json", nil, &self); err != nil {
+			return "", err
+		}
+		for _, mount := range self.Mounts {
+			if mount.Destination == d.images {
+				return filepath.Join(mount.Source, file), nil
+			}
+		}
+		return "", errors.New("运行端未挂载虚拟机镜像目录")
+	}
+	return filepath.Abs(filepath.Join(d.images, file))
+}
+
+func (d *Docker) Create(ctx context.Context, env string, s Spec) (string, error) {
+	network := "devhub-" + env
+	host := map[string]any{"NetworkMode": network, "NanoCpus": int64(s.CPU) * 1e9, "Memory": int64(s.Memory) << 20}
+	cfg := map[string]any{
+		"Image": s.Image, "Hostname": s.Role, "HostConfig": host,
+		"Labels":           map[string]string{envLabel: env, kindLabel: s.Kind, roleLabel: s.Role},
+		"NetworkingConfig": map[string]any{"EndpointsConfig": map[string]any{network: map[string]any{"Aliases": []string{s.Role}}}},
+	}
+	if s.Kind == "vm" {
+		source, err := d.imageSource(ctx, s.Image)
+		if err != nil {
+			return "", err
+		}
+		cfg["Image"] = d.vm
+		cfg["Entrypoint"] = []string{"/devhub-vm"}
+		args := []string{strconv.Itoa(s.CPU), strconv.Itoa(s.Memory), s.Firmware}
+		for _, port := range s.Ports {
+			args = append(args, strconv.Itoa(port))
+		}
+		cfg["Cmd"] = args
+		cfg["StopTimeout"] = 60
+		host["Binds"] = []string{source + ":/base.qcow2:ro"}
+		host["Memory"] = int64(s.Memory+512) << 20
+		host["Devices"] = []map[string]string{{"PathOnHost": "/dev/kvm", "PathInContainer": "/dev/kvm", "CgroupPermissions": "rw"}}
+	} else {
+		if err := d.ensureImage(ctx, s.Image); err != nil {
+			return "", err
+		}
+		if !s.Native {
+			cfg["Entrypoint"] = []string{"/devhub-worker", "serve"}
+			cfg["Cmd"] = slices.Clone(s.Command)
+			if len(s.Command) == 0 {
+				cfg["Cmd"] = []string{}
+			}
+			cfg["WorkingDir"] = "/workspace"
+		} else if len(s.Command) > 0 {
+			cfg["Cmd"] = s.Command
+		}
+	}
+	if !s.Native {
+		cfg["Healthcheck"] = map[string]any{"Test": []string{"CMD", "/devhub-worker", "ping"}, "Interval": 10 * time.Second, "Timeout": 4 * time.Second, "Retries": 3, "StartPeriod": 90 * time.Second}
+	}
+	var response struct{ ID string }
+	if err := d.api(ctx, "POST", "/containers/create?name="+network+"-"+s.Role, cfg, &response); err != nil {
+		return "", err
+	}
+	if s.Kind == "container" && !s.Native {
+		worker, err := os.ReadFile(d.worker)
+		if err != nil {
+			return response.ID, fmt.Errorf("读取 Linux Worker 失败，%w", err)
+		}
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		if err := tw.WriteHeader(&tar.Header{Name: "devhub-worker", Mode: 0755, Size: int64(len(worker))}); err != nil {
+			return response.ID, err
+		}
+		if _, err := tw.Write(worker); err != nil {
+			return response.ID, err
+		}
+		if err := tw.Close(); err != nil {
+			return response.ID, err
+		}
+		err = d.api(ctx, "PUT", "/containers/"+response.ID+"/archive?path=/", &buf, nil)
+		return response.ID, err
+	}
+	return response.ID, nil
+}
+
+func (d *Docker) Action(ctx context.Context, id, op string) error {
+	if op == "delete" {
+		return d.api(ctx, "DELETE", "/containers/"+id+"?force=1&v=1", nil, nil)
+	}
+	return d.api(ctx, "POST", "/containers/"+id+"/"+op, nil, nil)
+}
+
+func (d *Docker) Logs(ctx context.Context, id string, tail int) (string, error) {
+	var c struct{ Config struct{ Tty bool } }
+	if err := d.api(ctx, "GET", "/containers/"+id+"/json", nil, &c); err != nil {
+		return "", err
+	}
+	r, err := d.request(ctx, "GET", "/containers/"+id+"/logs?stdout=1&stderr=1&timestamps=1&tail="+strconv.Itoa(tail), nil)
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	var result strings.Builder
+	if c.Config.Tty {
+		_, err = io.Copy(&result, r)
+		return result.String(), err
+	}
+	// 非终端日志以八字节帧头区分标准输出和错误流。
+	var head [8]byte
+	for {
+		_, err := io.ReadFull(r, head[:])
+		if errors.Is(err, io.EOF) {
+			return result.String(), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if _, err := io.CopyN(&result, r, int64(binary.BigEndian.Uint32(head[4:]))); err != nil {
+			return "", err
+		}
+	}
+}
+
+func (d *Docker) Request(ctx context.Context, id, op, path string, input io.Reader, out io.Writer) error {
+	// 透传二进制流，容器和虚拟机都不需要对外发布 Worker 端口。
+	cmd := exec.CommandContext(ctx, "docker", "--host", "unix://"+d.socket, "exec", "-i", id, "/devhub-worker", "call", op, path)
+	var stderr bytes.Buffer
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, out, &stderr
+	if err := cmd.Run(); err != nil {
+		return errors.New(cmp.Or(strings.TrimSpace(stderr.String()), err.Error()))
+	}
+	return nil
+}

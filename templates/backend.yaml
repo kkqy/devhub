@@ -1,0 +1,14 @@
+name: 服务端与缓存
+description: 开发容器和独立的 Redis 服务，通过 cache 主机名访问。
+machines:
+  - role: server
+    kind: container
+    image: ubuntu:24.04
+    cpu: 2
+    memory: 2048
+  - role: cache
+    kind: container
+    image: redis:7-alpine
+    native: true
+    cpu: 1
+    memory: 512
