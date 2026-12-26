@@ -200,7 +200,11 @@ func (l *imageLibrary) runJob(ctx context.Context, j *ImageJob, p *imageProcess)
 
 // 一次性任务在联网登录时执行，Worker 能响应时 Windows 可能还在联系微软。
 func (l *imageLibrary) waitForActivation(ctx context.Context, id string) error {
-	wait := strings.NewReader(`{"path":"C:\\DevHub\\activation.txt","contains":"done-","timeout_seconds":600}`)
+	timeoutSeconds := 10 * 60
+	if os.Getenv("DEVHUB_VM_ACCEL") == "tcg" {
+		timeoutSeconds = 30 * 60
+	}
+	wait := strings.NewReader(fmt.Sprintf(`{"path":"C:\\DevHub\\activation.txt","contains":"done-","timeout_seconds":%d}`, timeoutSeconds))
 	if err := l.runtime.Request(ctx, id, "log_wait", "", wait, io.Discard); err != nil {
 		return err
 	}

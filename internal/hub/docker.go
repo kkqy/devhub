@@ -275,6 +275,8 @@ func (d *Docker) Create(ctx context.Context, env string, s Spec) (string, error)
 			// 软件模拟下 Windows 开机和正常关机都可能需要几分钟。
 			startPeriod = 15 * time.Minute
 			cfg["StopTimeout"] = 5 * 60
+		} else if s.Kind == "vm" && s.OS == "windows" {
+			startPeriod = 5 * time.Minute
 		}
 		cfg["Healthcheck"] = map[string]any{"Test": []string{"CMD", "/devhub-worker", "ping"}, "Interval": 10 * time.Second, "Timeout": 4 * time.Second, "Retries": 3, "StartPeriod": startPeriod}
 	}

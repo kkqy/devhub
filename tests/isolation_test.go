@@ -80,8 +80,8 @@ func (c client) wait(id, role, state string) string {
 			Images       struct{ Accel string }
 			Environments []struct{ ID, Name, Phase, Problem string }
 			Machines     []struct {
-				ID, Role, Environment, Kind, State, Health string
-				Managed                                    bool
+				ID, Role, Environment, Kind, OS, State, Health string
+				Managed                                        bool
 			}
 		}
 		raw := c.request("GET", "/api/state", nil)
@@ -106,8 +106,12 @@ func (c client) wait(id, role, state string) string {
 			if !active || !m.Managed || m.Environment != id || m.Role != role {
 				continue
 			}
-			if state == "running" && m.Kind == "vm" && s.Images.Accel == "tcg" {
-				deadline = start.Add(20 * time.Minute)
+			if state == "running" && m.Kind == "vm" {
+				if s.Images.Accel == "tcg" {
+					deadline = start.Add(20 * time.Minute)
+				} else if m.OS == "windows" {
+					deadline = start.Add(6 * time.Minute)
+				}
 			}
 			if m.State == state && (state != "running" || m.Health == "healthy") {
 				return m.ID

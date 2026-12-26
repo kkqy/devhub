@@ -129,7 +129,7 @@ export DEVHUB_TEST_IMAGE=alpine/socat:latest
 go test -tags=integration -count=1 -v ./tests -run TestAgentIsolation
 ```
 
-已有可用的 Windows 基盘时，可继续执行以下测试。它会临时分配一套环境，从 Windows 读取 Linux 服务返回的任务 ID，检查主屏截图的 PNG 格式和尺寸，最后释放环境。测试不发送键鼠输入。使用软件模拟时，测试最多等待 20 分钟让虚拟机启动并连接 Worker。
+已有可用的 Windows 基盘时，可继续执行以下测试。它会临时分配一套环境，从 Windows 读取 Linux 服务返回的任务 ID，检查主屏截图的 PNG 格式和尺寸，最后释放环境。测试不发送键鼠输入。等待 Windows 启动并连接 Worker 时，测试在 KVM 下最多等待 6 分钟，在软件模拟下最多等待 20 分钟。
 
 ```sh
 export DEVHUB_TEST_WINDOWS=windows.qcow2

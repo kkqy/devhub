@@ -20,11 +20,12 @@ import (
 
 // 模拟安装机的开关机和激活结果，使用真实的镜像目录、应答光盘及 SQLite。
 type buildProbe struct {
-	dir        string
-	boot       []string
-	running    bool
-	activation string
-	requests   []string
+	dir         string
+	boot        []string
+	running     bool
+	activation  string
+	waitSeconds int
+	requests    []string
 }
 
 func (b *buildProbe) launch(_ context.Context, j ImageJob, verify bool) (string, error) {
@@ -59,8 +60,20 @@ func (b *buildProbe) status(context.Context, ImageJob) (bool, bool, error) {
 	return b.running, b.running, nil
 }
 
-func (b *buildProbe) Request(_ context.Context, id, op, path string, _ io.Reader, out io.Writer) error {
+func (b *buildProbe) Request(_ context.Context, id, op, path string, in io.Reader, out io.Writer) error {
 	b.requests = append(b.requests, id+"/"+op)
+	if op == "log_wait" {
+		var wait struct {
+			Timeout int `json:"timeout_seconds"`
+		}
+		if err := json.NewDecoder(in).Decode(&wait); err != nil {
+			return err
+		}
+		b.waitSeconds = wait.Timeout
+		if b.activation == "timeout" {
+			return errors.New("等待日志超时")
+		}
+	}
 	if op == "download" && path == `C:\DevHub\activation.txt` {
 		_, err := io.WriteString(out, b.activation+"\r\n")
 		return err
@@ -205,19 +218,27 @@ func TestBuildAndUseImage(t *testing.T) {
 }
 
 func TestEvaluationActivation(t *testing.T) {
-	for _, result := range []string{"done-activated", "done-failed"} {
-		t.Run(result, func(t *testing.T) {
+	for _, tc := range []struct {
+		accel, result string
+		waitSeconds   int
+	}{
+		{"tcg", "done-activated", 1800},
+		{"tcg", "timeout", 1800},
+		{"kvm", "done-failed", 600},
+	} {
+		t.Run(tc.accel+"/"+tc.result, func(t *testing.T) {
+			t.Setenv("DEVHUB_VM_ACCEL", tc.accel)
 			in := BuildRequest{Source: winimage.Sources[0].ID, Name: "windows.qcow2", Accepted: true, Activate: true}
 			h, runtime := prepareBuild(t, in.Source+".iso")
-			runtime.activation = result
+			runtime.activation = tc.result
 			l := h.images
 			j, err := l.create(in, false)
 			if err != nil {
 				t.Fatal(err)
 			}
 			current := waitForBuild(t, l, j.ID)
-			if result == "done-failed" {
-				if current.Stage != "review" || current.Container != "verify" || !strings.Contains(current.Problem, "激活") {
+			if tc.result != "done-activated" {
+				if current.Stage != "review" || current.Container != "verify" || current.Activate || !strings.Contains(current.Problem, "激活") {
 					t.Fatalf("激活失败后应保留联网桌面并提示处理 %v", current)
 				}
 				if err := l.action(t.Context(), j.ID, "save"); err != nil {
@@ -231,7 +252,14 @@ func TestEvaluationActivation(t *testing.T) {
 			if err != nil || current.Stage != "ready" || current.Problem != "" {
 				t.Fatalf("基盘未正常发布 %v %v", current, err)
 			}
-			if !slices.Equal(runtime.requests, []string{"verify/log_wait", "verify/download"}) {
+			if runtime.waitSeconds != tc.waitSeconds {
+				t.Fatalf("激活等待上限为 %d 秒，预期 %d 秒", runtime.waitSeconds, tc.waitSeconds)
+			}
+			want := []string{"verify/log_wait"}
+			if tc.result != "timeout" {
+				want = append(want, "verify/download")
+			}
+			if !slices.Equal(runtime.requests, want) {
 				t.Fatalf("仅应在第一次联网登录时等待激活结果 %v", runtime.requests)
 			}
 		})

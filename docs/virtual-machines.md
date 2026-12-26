@@ -8,7 +8,9 @@
 
 没有 KVM 时，可在 `.env` 设置 `DEVHUB_VM_ACCEL=tcg`，用 QEMU 软件模拟。它适合验证安装流程，速度明显低于硬件加速。修改配置后执行 `docker compose up -d`，设置对新创建的虚拟机生效。首次部署或从旧版升级时执行 `docker compose up -d --build`，让运行镜像包含 Windows Worker、辅助光盘工具、OVMF 和虚拟 TPM。
 
-软件模拟模式下，日常虚拟机启动时最多有 15 分钟的健康检查宽限期。Worker 一旦响应就会显示已连接。停止或重启时 Docker 最多等待 5 分钟让系统正常关机。使用 MCP 读取小型文本文件时可以直接调用 `file_read`。需要启动 PowerShell 时，可为 `exec` 单独指定 `timeout_seconds`，尤其是刚进入桌面时。
+使用 KVM 时，新建 Windows 虚拟机的启动健康检查宽限期为 5 分钟。使用软件模拟时，虚拟机的启动宽限期为 15 分钟，停止或重启时 Docker 最多等待 5 分钟让系统正常关机。宽限期内仍会检查连接，Worker 一旦响应就会显示已连接。已有虚拟机沿用创建时的设置。
+
+使用 MCP 读取小型文本文件时可以直接调用 `file_read`。需要启动 PowerShell 时，可为 `exec` 单独指定 `timeout_seconds`，尤其是刚进入桌面时。
 
 默认给 Windows 分配 4 核、8192 MiB，给 Linux 容器分配 2 核、2048 MiB。每台虚拟机的承载容器内存上限额外增加 512 MiB 供 QEMU 使用。默认系统盘容量为 96 GiB，文件按写入量增长。预留 ISO、基盘与各任务写入所需的磁盘空间。
 
@@ -55,7 +57,9 @@ Linux 上可用 `free -h` 查看 `available` 列。若系统已经变慢，可�
 
 勾选后，首次联网登录时会执行一次激活任务。如果系统尚未激活，Windows 会通过[内置激活接口](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/sppwmi/activate-softwarelicensingproduct)联系微软。系统报告已授权后，任务继续预装或保存。日常克隆机不会重复运行这项任务。
 
-若激活失败或等待 10 分钟仍未收到结果，DevHub 会保留联网桌面并暂停保存。软件模拟时，Windows 可能已激活，脚本仍在等待系统返回结果。点「进入桌面」，在「设置 → 系统 → 激活」中检查状态。如果已激活，等激活窗口关闭后直接点「验证并保存」。此时只会重新验证桌面和 Worker，不会再次申请激活。
+DevHub 在 KVM 下最多等待 10 分钟，在软件模拟下最多等待 30 分钟，收到激活结果就立即处理。若激活失败或超时，DevHub 会保留联网桌面并暂停保存。
+
+软件模拟时，Windows 可能已激活，脚本仍在等待系统返回结果。点「进入桌面」，在「设置 → 系统 → 激活」中检查状态。如果已激活，等激活窗口关闭后直接点「验证并保存」。此时只会重新验证桌面和 Worker，不会再次申请激活。
 
 根据[微软的安装指南](https://www.microsoft.com/zh-cn/evalcenter/evaluate-windows-11-enterprise)，评估期为 90 天，未能激活或评估期满时系统会每小时关机。DevHub 不提供许可或激活密钥。各虚拟机的许可状态以 Windows 实际显示为准。
 
