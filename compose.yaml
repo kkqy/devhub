@@ -26,6 +26,8 @@ services:
     environment:
       DEVHUB_RUNTIME_SOCKET: /run/devhub/runtime.sock
       DEVHUB_WORKER: /devhub-worker
+      DEVHUB_WINDOWS_WORKER: /devhub-worker.exe
+      DEVHUB_VM_ACCEL: "${DEVHUB_VM_ACCEL:-kvm}"
       DEVHUB_DATA: /data
       DEVHUB_TEMPLATES: /templates
       DEVHUB_IMAGES: /images
@@ -34,7 +36,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - control:/run/devhub
       - ./templates:/templates:ro
-      - ./images:/images:ro
+      - ./images:/images
       - ./data:/data
 volumes:
   control:

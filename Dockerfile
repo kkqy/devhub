@@ -20,7 +20,7 @@ COPY --from=guest-build /out/devhub-worker /out/devhub-worker.exe /
 
 FROM docker:29-cli AS dockerclient
 
-FROM debian:bookworm-slim AS server
+FROM debian:trixie-slim AS server
 WORKDIR /data
 COPY --from=build /out/devhub /devhub
 ENTRYPOINT ["/devhub"]
@@ -28,7 +28,8 @@ CMD ["serve"]
 
 FROM server AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    qemu-system-x86 qemu-utils ovmf && apt-get clean
+    qemu-system-x86 qemu-utils ovmf swtpm xorriso ca-certificates && apt-get clean
 COPY --from=dockerclient /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=build /out/devhub-worker /out/devhub-vm /
+COPY --from=guest-build /out/devhub-worker.exe /devhub-worker.exe
 CMD ["runtime"]

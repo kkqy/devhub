@@ -116,6 +116,8 @@ func (w *worker) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	switch op {
 	case "ping":
 		fmt.Fprintln(rw, "ok")
+	case "shutdown":
+		err = shutdown(r.Context())
 	case "upload":
 		path := r.URL.Query().Get("path")
 		err = os.MkdirAll(filepath.Dir(path), 0755)

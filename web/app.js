@@ -33,6 +33,7 @@ import {
   runTransfer,
   downloadShot,
 } from './panels.js'
+import { imagePage, imageAction, changeSource, submitImageForm } from './images.js'
 
 const $ = (id) => document.getElementById(id)
 let timer, pending, toastTimer, noticeIndex
@@ -71,6 +72,7 @@ function login(message = '') {
   const showError = !!$('login-form')
   clearTimeout(timer)
   ui.data = null
+  $('vm-console').close()
   closeDetail()
   $('dialog').close()
   hideMenu()
@@ -89,6 +91,7 @@ function route() {
   ui.search = ui.filter = ui.kind = ''
   ui.pageNo = 1
   document.body.classList.remove('show-nav')
+  $('vm-console').close()
   closeDetail()
   $('dialog').close()
   hideMenu()
@@ -101,6 +104,11 @@ function render(full = false) {
   if (!$('content')) $('app').innerHTML = frame()
   chrome()
   const page = ui.page
+  if (page === 'images') {
+    if (full || !$('content').contains(document.activeElement?.closest('button:focus-visible')))
+      $('content').innerHTML = imagePage()
+    return
+  }
   const hasList = !['templates', 'mcp'].includes(page)
   if (!hasList) {
     if (full || !$('content').children.length)
@@ -138,7 +146,10 @@ function schedule() {
   clearTimeout(timer)
   if (!ui.data || document.hidden) return
   const changing = ui.data.environments.some((e) => !['active', 'failed'].includes(e.phase))
-  const ms = changing ? 1200 : ui.delay
+  const building =
+    ui.page === 'images' &&
+    ui.data.images.jobs?.some((j) => !['failed', 'paused', 'review'].includes(j.stage))
+  const ms = changing ? 1200 : building ? 2000 : ui.delay
   if (ms > 0) timer = setTimeout(() => refresh(), ms)
 }
 
@@ -293,6 +304,7 @@ document.addEventListener('visibilitychange', () =>
   document.hidden ? clearTimeout(timer) : ui.data && ui.delay && refresh(),
 )
 document.addEventListener('input', (e) => {
+  if (e.target.matches('.draft input[list]')) changeDraft(e.target)
   if (e.target.id === 'search') {
     ui.search = e.target.value
     ui.pageNo = 1
@@ -302,6 +314,9 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => {
   const { id, value } = e.target
   switch (id) {
+    case 'image-source':
+      changeSource()
+      break
     case 'range':
       ui.range = +value
       $('graph-area').innerHTML = chart()
@@ -322,7 +337,7 @@ document.addEventListener('change', (e) => {
       renderRows()
       break
     default:
-      changeDraft(e.target)
+      if (!e.target.matches('.draft input[list]')) changeDraft(e.target)
   }
 })
 
@@ -337,6 +352,7 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('[type=submit]')
   if (submit) submit.disabled = true
   try {
+    if (form.id.startsWith('image-')) return await submitImageForm(form)
     if (form.id === 'transfer-form') return await runTransfer(form)
     await submitForm(form)
   } catch (err) {
@@ -368,6 +384,7 @@ document.addEventListener('click', async (e) => {
   const { id, op } = t.dataset
   const action = t.dataset.act || t.dataset.row
   try {
+    if (action?.startsWith('img')) return await imageAction(action, t)
     if (Object.hasOwn(pages, action)) {
       if (ui.page === action) route()
       else location.hash = action

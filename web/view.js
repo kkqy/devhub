@@ -18,6 +18,7 @@ export const pages = {
   environments: ['测试环境', 'Layers'],
   containers: ['容器', 'Container'],
   vms: ['虚拟机', 'Monitor'],
+  images: ['镜像中心', 'HardDrive'],
   templates: ['环境模板', 'Boxes'],
   activity: ['操作记录', 'History'],
   mcp: ['MCP 接入', 'Plug'],
@@ -60,7 +61,7 @@ export const tag = (label, state) => `<span class="tag ${state}"><i></i>${esc(la
 export const bytes = (n) => {
   if (n == null) return '—'
   const unit = Math.max(0, Math.min(4, Math.floor(Math.log(n || 1) / Math.log(1024))))
-  return `${+(n / 1024 ** unit).toFixed(unit > 2 ? 1 : 0)} ${['B', 'KB', 'MB', 'GB', 'TB'][unit]}`
+  return `${+(n / 1024 ** unit).toFixed(unit > 2 ? 1 : 0)} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][unit]}`
 }
 export const pct = (n) => (n == null ? '—' : n.toFixed(1) + '%')
 export const ago = (at) => {
@@ -107,7 +108,7 @@ export function frame() {
     <p>工作空间</p>
     ${['overview', 'environments', 'containers', 'vms'].map(nav).join('')}
     <p>管理</p>
-    ${['templates', 'activity', 'mcp'].map(nav).join('')}
+    ${['images', 'templates', 'activity', 'mcp'].map(nav).join('')}
    </nav>
    <div id="host-card"></div>
  </aside>
@@ -133,7 +134,7 @@ export function frame() {
            ${[0, 5000, 10000, 30000, 60000].map((v) => `<option value="${v}" ${v === ui.delay ? 'selected' : ''}>${v ? v / 1000 + ' 秒' : '手动'}</option>`).join('')}
          </select>${icon('ChevronDown', 14)}</label>
        </div>
-       <button class="primary" data-act="create">${icon('Plus', 18)}创建环境</button>
+       <button class="primary" id="primary-action"></button>
      </div>
     </div>
     <div id="offline"></div>
@@ -170,7 +171,11 @@ export function chrome() {
   document.getElementById('offline').innerHTML = d.error
     ? `<div class="alert">${icon('CircleAlert')}${esc(d.error)}<button class="link" data-act="refresh">重试</button></div>`
     : ''
-  document.querySelector('.heading-tools [data-act="create"]').disabled = !!d.error
+  const primary = document.getElementById('primary-action')
+  const images = ui.page === 'images'
+  primary.dataset.act = images ? 'imgBuild' : 'create'
+  primary.innerHTML = icon('Plus', 18) + (images ? '制作基盘' : '创建环境')
+  primary.disabled = !!d.error || (images && !!d.images.error)
   document.querySelector('[data-act="theme"]').innerHTML = icon(ui.theme === 'dark' ? 'Sun' : 'Moon')
   document
     .querySelector('[data-act="theme"]')
@@ -465,7 +470,7 @@ export function mcpPage() {
   <div class="line"><h3>客户端配置示例</h3>${button('copy', 'Copy', '复制配置', 'data-id="example"')}</div>
   <pre id="example">${esc(JSON.stringify(spec, null, 2))}</pre>
   <h3>使用流程</h3>
-  <ol><li>调用 <code>env_templates</code> 选择模板，使用 <code>env_acquire</code> 申请环境。</li>
+  <ol><li>调用 <code>env_templates</code> 选择模板。需要虚拟机时，用 <code>vm_images</code> 确认基盘已就绪，再用 <code>env_acquire</code> 申请环境。</li>
    <li>调用 <code>env_status</code> 查看机器状态。就绪后用环境 ID 和角色名指定目标，例如 <code>env-123/server</code>。</li>
    <li>测试结束后，保存需要的文件，再使用 <code>env_release</code> 释放环境。</li></ol>
  </section>`

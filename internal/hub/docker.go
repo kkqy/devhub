@@ -246,8 +246,14 @@ func (d *Docker) Create(ctx context.Context, env string, s Spec) (string, error)
 		cfg["Cmd"] = args
 		cfg["StopTimeout"] = 60
 		host["Binds"] = []string{source + ":/base.qcow2:ro"}
+		if info, err := os.Stat(filepath.Join(d.images, s.Image+".state")); err == nil && info.IsDir() {
+			if s.Firmware != "uefi" {
+				return "", errors.New("自动制作的 Windows 镜像需要 UEFI 固件")
+			}
+			host["Binds"] = []string{source + ":/base.qcow2:ro", source + ".state:/base.qcow2.state:ro"}
+		}
 		host["Memory"] = int64(s.Memory+512) << 20
-		host["Devices"] = []map[string]string{{"PathOnHost": "/dev/kvm", "PathInContainer": "/dev/kvm", "CgroupPermissions": "rw"}}
+		vmDevice(host, cfg)
 	} else {
 		if err := d.ensureImage(ctx, s.Image); err != nil {
 			return "", err
@@ -264,7 +270,13 @@ func (d *Docker) Create(ctx context.Context, env string, s Spec) (string, error)
 		}
 	}
 	if !s.Native {
-		cfg["Healthcheck"] = map[string]any{"Test": []string{"CMD", "/devhub-worker", "ping"}, "Interval": 10 * time.Second, "Timeout": 4 * time.Second, "Retries": 3, "StartPeriod": 90 * time.Second}
+		startPeriod := 90 * time.Second
+		if s.Kind == "vm" && os.Getenv("DEVHUB_VM_ACCEL") == "tcg" {
+			// 软件模拟下 Windows 开机和正常关机都可能需要几分钟。
+			startPeriod = 15 * time.Minute
+			cfg["StopTimeout"] = 5 * 60
+		}
+		cfg["Healthcheck"] = map[string]any{"Test": []string{"CMD", "/devhub-worker", "ping"}, "Interval": 10 * time.Second, "Timeout": 4 * time.Second, "Retries": 3, "StartPeriod": startPeriod}
 	}
 	var response struct{ ID string }
 	if err := d.api(ctx, "POST", "/containers/create?name="+network+"-"+s.Role, cfg, &response); err != nil {

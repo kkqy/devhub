@@ -55,6 +55,13 @@ func (h *Hub) invoke(ctx context.Context, ref, op string, in any) (any, error) {
 func (h *Hub) mcpHandler() http.Handler {
 	s := mcp.NewServer(&mcp.Implementation{Name: "devhub", Version: "0.1.0"}, nil)
 	type empty struct{}
+	tool(s, "vm_images", "列出可用于虚拟机的 qcow2 基盘。自动制作的 Windows 基盘使用 uefi 固件。", func(context.Context, empty) (any, error) {
+		list := h.imageList()
+		if list.Error != "" {
+			return nil, errors.New(list.Error)
+		}
+		return map[string]any{"images": list.Disks}, nil
+	})
 	tool(s, "env_templates", "列出可申请的环境模板和机器角色。", func(context.Context, empty) (any, error) { return map[string]any{"templates": h.templates}, nil })
 	tool(s, "env_list", "列出当前 DevHub 环境，可在重连后找回已有环境。", func(ctx context.Context, in empty) (any, error) {
 		envs, err := readRows[Environment](h.db, "SELECT body FROM environments ORDER BY rowid DESC")
@@ -104,7 +111,7 @@ func (h *Hub) mcpHandler() http.Handler {
 		data, err := h.Logs(ctx, in.Machine, cmp.Or(in.Lines, 100))
 		return map[string]string{"logs": data}, err
 	})
-	for op, desc := range map[string]string{"exec": "执行前台命令，默认等待 30 秒。检查返回的 exit_code。", "process_start": "启动后台进程，返回可读取输出和停止的 ID。"} {
+	for op, desc := range map[string]string{"exec": "执行前台命令，默认等待 30 秒。软件模拟的 Windows 可用 timeout_seconds 延长等待。检查返回的 exit_code。", "process_start": "启动后台进程，返回可读取输出和停止的 ID。"} {
 		tool(s, op, desc, func(ctx context.Context, in commandInput) (any, error) { return h.invoke(ctx, in.Machine, op, in) })
 	}
 	for op, desc := range map[string]string{"process_read": "按字节偏移量读取进程输出和运行状态。", "process_stop": "停止本机器上已启动的进程树。"} {

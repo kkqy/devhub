@@ -1,5 +1,5 @@
 name: 跨平台联调
-description: Ubuntu 服务端和 Windows 桌面。需要准备 Windows 磁盘镜像。
+description: Ubuntu 服务端和 Windows 桌面。首次使用可在镜像中心自动制作基盘。
 machines:
   - role: server
     kind: container

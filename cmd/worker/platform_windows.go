@@ -27,6 +27,13 @@ func stop(cmd *exec.Cmd) error {
 	return kill.Run()
 }
 
+// 制作基盘需要完整关机。直接调用系统程序，给 Worker 留出返回命令结果的时间。
+func shutdown(ctx context.Context) error {
+	cmd := exec.CommandContext(ctx, "shutdown.exe", "/s", "/t", "15")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd.Run()
+}
+
 var user32 = syscall.NewLazyDLL("user32.dll")
 var gdi32 = syscall.NewLazyDLL("gdi32.dll")
 

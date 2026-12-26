@@ -6,7 +6,9 @@
 
 ## 1. 申请与等待
 
-调用 `env_templates`，参数为 `{}`。准备好 [Windows 镜像](virtual-machines.md) 后，调用 `env_acquire` 申请混合环境。
+调用 `env_templates`，参数为 `{}`。需要虚拟机时，先调用 `vm_images`，同样传 `{}`。返回的 `images` 只含已发布的 qcow2 基盘。自动制作的 Windows 基盘使用 `uefi`，查询结果不含账号密码、未完成的磁盘或安装 ISO。
+
+默认 `desktop` 模板需要 `windows.qcow2`。缺盘时 `env_acquire` 会直接报出文件名，请管理员通过 [镜像中心](virtual-machines.md) 制作。等待基盘出现在列表后再申请，MCP 不代用户确认许可或下载系统。
 
 ```json
 {"name":"订单客户端联调","template":"desktop"}
@@ -59,7 +61,9 @@ curl -fS -H "Authorization: Bearer $DEVHUB_TOKEN" \
 
 ## 3. 运行 Linux 服务并连接 Windows
 
-`exec` 在 Linux 使用 `/bin/sh -c`，在 Windows 使用 PowerShell。返回 `exit_code` 和合并的 `output`。先按项目需要给上传的程序添加执行权限。
+`exec` 在 Linux 使用 `/bin/sh -c`，在 Windows 使用 PowerShell。返回 `exit_code` 和合并的 `output`。默认等待 30 秒。软件模拟的 Windows 刚启动时，PowerShell 可能需要几分钟，可以在参数中加入 `"timeout_seconds": 300`。读写文本优先用 `file_read` 和 `file_write`，无需启动命令行。
+
+先按项目需要给上传的程序添加执行权限。
 
 ```json
 {"machine":"env-abc/server","command":"chmod +x /workspace/server"}

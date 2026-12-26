@@ -36,7 +36,12 @@ func (h *Hub) Acquire(in Create, source string) (Environment, error) {
 	if err := prepareSpecs(in.Machines); err != nil {
 		return e, err
 	}
+	h.change.Lock()
+	defer h.change.Unlock()
 	for _, s := range in.Machines {
+		if err := h.resolveDisk(&s); err != nil {
+			return e, err
+		}
 		e.Machines = append(e.Machines, Allocation{Spec: s})
 	}
 	if err := h.save(e); err != nil {
@@ -125,6 +130,9 @@ func (h *Hub) Modify(id, op, source string, add *Spec) (Environment, error) {
 			return e, errors.New("请先恢复环境")
 		}
 		if err := add.prepare(); err != nil {
+			return e, err
+		}
+		if err := h.resolveDisk(add); err != nil {
 			return e, err
 		}
 		if slices.ContainsFunc(e.Machines, func(a Allocation) bool { return a.Role == add.Role }) {

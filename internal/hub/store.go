@@ -1,11 +1,13 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -14,6 +16,7 @@ import (
 )
 
 type Hub struct {
+	images    *imageLibrary
 	db        *sql.DB
 	engine    Engine
 	templates []Template
@@ -43,10 +46,23 @@ func Open(path string, engine Engine, templates []Template) (*Hub, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Hub{db: db, engine: engine, templates: templates}, nil
+	h := &Hub{db: db, engine: engine, templates: templates}
+	if d, ok := engine.(*Docker); ok {
+		if err := h.openImages(d.images, cmp.Or(os.Getenv("DEVHUB_WINDOWS_WORKER"), d.worker+".exe"), d); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	return h, nil
 }
 
-func (h *Hub) Close() error { h.jobs.Wait(); return h.db.Close() }
+func (h *Hub) Close() error {
+	if h.images != nil {
+		h.images.cancel()
+	}
+	h.jobs.Wait()
+	return h.db.Close()
+}
 
 func (h *Hub) save(e Environment) error {
 	value, err := json.Marshal(e)
@@ -155,6 +171,7 @@ func owner(m Instance, e Environment) (Allocation, bool) {
 
 func (h *Hub) State(ctx context.Context) (State, error) {
 	s := State{Templates: h.templates, Demo: h.demo}
+	s.Images = h.imageList()
 	var err error
 	s.Environments, err = readRows[Environment](h.db, "SELECT body FROM environments ORDER BY rowid DESC")
 	if err != nil {
@@ -179,6 +196,9 @@ func (h *Hub) State(ctx context.Context) (State, error) {
 		envs[e.ID] = e
 	}
 	for _, m := range nodes {
+		if slices.ContainsFunc(s.Images.Jobs, func(j ImageJob) bool { return j.Container == m.ID }) {
+			continue
+		}
 		if a, ok := owner(m, envs[m.Environment]); ok {
 			m.Managed = true
 			m.Image, m.OS, m.Cores = a.Image, a.OS, a.CPU

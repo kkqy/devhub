@@ -40,6 +40,13 @@ func TestTokenAndReadOnlyScope(t *testing.T) {
 	if err := json.Unmarshal(resp.Body.Bytes(), &state); err != nil || !state.Auth {
 		t.Fatalf("读取资源失败，%v", err)
 	}
+	if got := call("GET", "/api/images/jobs/example/credentials", "", "").Code; got != http.StatusUnauthorized {
+		t.Fatalf("未登录也能请求镜像账号，状态 %d", got)
+	}
+	images := call("POST", "/mcp", `{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"name":"vm_images","arguments":{}}}`, "测试令牌")
+	if !strings.Contains(images.Body.String(), "windows-11.qcow2") || strings.Contains(images.Body.String(), ".iso") {
+		t.Fatalf("MCP 应仅列出可用的虚拟机基盘，%s", images.Body)
+	}
 	foreign := ""
 	for _, m := range state.Machines {
 		if !m.Managed {

@@ -141,7 +141,7 @@ export async function downloadShot(id) {
       `<a href="${previewURL}" target="_blank" rel="noopener"><img alt="桌面截图" src="${previewURL}"></a>`
 }
 
-function formDialog(title, body, submit, formID, destructive = false) {
+export function formDialog(title, body, submit, formID, destructive = false) {
   dialog.innerHTML = `<form id="${formID}">
  <div class="dialog-top"><h2 id="dialog-title">${esc(title)}</h2>${button('dismiss', 'X', '关闭')}</div>
  <div class="form-body">${body}<div class="form-error" role="alert"></div></div>
@@ -181,14 +181,15 @@ export async function runTransfer(form) {
 }
 
 let draftIndex = 0
-function machineForm(kind = 'container', role = 'server') {
+function machineForm(kind = 'container', role = 'server', disk = 'windows.qcow2') {
   const vm = kind === 'vm'
   const i = draftIndex++
   return `<fieldset class="draft">
   <div class="line"><strong>${icon(vm ? 'Monitor' : 'Container', 17)}机器配置</strong>${button('dropSpec', 'Trash2', '移除配置')}</div>
   <div class="pair"><label>角色名<input name="role${i}" required value="${esc(role)}" placeholder="例 server" maxlength="40" pattern="[a-z][a-z0-9\\-]*" title="以小写字母开头，可使用小写字母、数字和连字符"></label>
   <label>类型<select data-type name="kind${i}"><option value="container" ${vm ? '' : 'selected'}>容器</option><option value="vm" ${vm ? 'selected' : ''}>虚拟机</option></select></label></div>
-  <label>${vm ? '磁盘镜像文件' : 'Docker 镜像'}<input name="image${i}" required value="${vm ? 'windows.qcow2' : 'ubuntu:24.04'}"></label>
+  <label>${vm ? '磁盘镜像文件' : 'Docker 镜像'}<input name="image${i}" required value="${vm ? esc(disk) : 'ubuntu:24.04'}" ${vm ? 'list="disks' + i + '"' : ''}></label>
+  ${vm ? `<datalist id="disks${i}">${ui.data.images.disks.map((d) => `<option value="${esc(d.name)}"></option>`).join('')}</datalist>` : ''}
   ${
     vm
       ? `<div class="pair"><label>系统<select name="os"><option value="windows">Windows</option><option value="linux">Linux</option></select></label>
@@ -206,16 +207,43 @@ function showTemplate() {
   $('machines').innerHTML = t
     ? `<p class="muted">${esc(t.description)}</p><ul class="specs">${specs(t.machines)}</ul>`
     : `<div id="custom">${machineForm()}</div><button type="button" class="outline" data-act="addSpec">${icon('Plus', 15)}添加机器</button>`
+  checkDisks($('create-form'), t?.machines)
+}
+
+function checkDisks(form, machines = [...form.querySelectorAll('.draft')].map(readDraft)) {
+  form.querySelector('#missing-disk')?.remove()
+  const missing =
+    !ui.data.demo &&
+    machines.find(
+      (m) => m.kind === 'vm' && m.image && !ui.data.images.disks.some((d) => d.name === m.image),
+    )
+  form.querySelector('[type=submit]').disabled = !!missing
+  if (missing) {
+    const active = ui.data.images.jobs.some((j) => j.name === missing.image)
+    const automatic = !active && missing.os === 'windows' && missing.firmware !== 'bios'
+    const link = automatic
+      ? `<button type="button" class="link" data-act="imgPrepare" data-id="${esc(missing.image)}">制作基盘</button>`
+      : '<button type="button" class="link" data-act="images">查看镜像中心</button>'
+    form.querySelector('.form-error').insertAdjacentHTML(
+      'beforebegin',
+      `<div class="image-note" id="missing-disk">${icon('Info', 17)}
+     <span>${active ? '基盘尚未就绪' : '请先准备基盘'} ${esc(missing.image)}。</span>${link}</div>`,
+    )
+  }
 }
 export function changeDraft(el) {
   if (el.id === 'template') showTemplate()
+  const form = el.form
   if (el.hasAttribute('data-type')) {
     const panel = el.closest('fieldset')
     const role = panel.querySelector('[name^=role]').value
     panel.outerHTML = machineForm(el.value, role)
+    checkDisks(form)
+  } else if (el.matches('.draft input[list], .draft [name=os], .draft [name=firmware]')) {
+    checkDisks(form)
   }
 }
-export function createForm(template, environment) {
+export function createForm(template, environment, disk) {
   draftIndex = 0
   if (environment) {
     formDialog(
@@ -240,7 +268,16 @@ export function createForm(template, environment) {
       '创建环境',
       'create-form',
     )
+    if (disk) $('template').value = ''
     showTemplate()
+    if (disk) {
+      $('custom').insertAdjacentHTML('beforeend', machineForm('vm', 'client', disk))
+      const spec = [...ui.data.environments, ...ui.data.templates]
+        .flatMap((t) => t.machines)
+        .find((m) => m.kind === 'vm' && m.image === disk)
+      if (spec?.os) $('custom').querySelector('[name=os]').value = spec.os
+      if (spec?.firmware) $('custom').querySelector('[name=firmware]').value = spec.firmware
+    }
   }
 }
 function readDraft(fieldset) {
@@ -274,7 +311,9 @@ export async function panelAction(t, action) {
     $('custom').insertAdjacentHTML('beforeend', machineForm('container', ''))
     $('custom').lastElementChild.querySelector('input').focus()
   } else if (action === 'dropSpec') {
+    const form = t.form
     t.closest('fieldset').remove()
+    checkDisks(form)
   } else if (action === 'operate') {
     if (!['reset', 'release', 'delete'].includes(op)) return operate(id, op)
     const e = env(id),

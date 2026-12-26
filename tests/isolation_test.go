@@ -72,14 +72,16 @@ func (c client) tool(name string, in any, out any) {
 
 func (c client) wait(id, role, state string) string {
 	c.t.Helper()
-	deadline := time.Now().Add(3 * time.Minute)
+	start := time.Now()
+	deadline := start.Add(3 * time.Minute)
 	for time.Now().Before(deadline) {
 		var s struct {
 			Error        string
+			Images       struct{ Accel string }
 			Environments []struct{ ID, Name, Phase, Problem string }
 			Machines     []struct {
-				ID, Role, Environment, State, Health string
-				Managed                              bool
+				ID, Role, Environment, Kind, State, Health string
+				Managed                                    bool
 			}
 		}
 		raw := c.request("GET", "/api/state", nil)
@@ -101,7 +103,13 @@ func (c client) wait(id, role, state string) string {
 			return ""
 		}
 		for _, m := range s.Machines {
-			if active && m.Managed && m.Environment == id && m.Role == role && m.State == state && (state != "running" || m.Health == "healthy") {
+			if !active || !m.Managed || m.Environment != id || m.Role != role {
+				continue
+			}
+			if state == "running" && m.Kind == "vm" && s.Images.Accel == "tcg" {
+				deadline = start.Add(20 * time.Minute)
+			}
+			if m.State == state && (state != "running" || m.Health == "healthy") {
 				return m.ID
 			}
 		}

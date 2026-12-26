@@ -107,6 +107,7 @@ type Event struct {
 	Error  string    `json:"error,omitempty"`
 }
 type State struct {
+	Images       ImageList     `json:"images"`
 	Demo         bool          `json:"demo"`
 	Auth         bool          `json:"auth"`
 	Error        string        `json:"error,omitempty"`
@@ -156,9 +157,8 @@ func (s *Spec) prepare() error {
 		}
 		s.CPU = cmp.Or(s.CPU, 2)
 		s.Memory = cmp.Or(s.Memory, 4096)
-		s.Firmware = cmp.Or(s.Firmware, "bios")
 		s.OS = cmp.Or(s.OS, "windows")
-		if !slices.Contains([]string{"bios", "uefi"}, s.Firmware) || !slices.Contains([]string{"linux", "windows"}, s.OS) {
+		if !slices.Contains([]string{"", "bios", "uefi"}, s.Firmware) || !slices.Contains([]string{"linux", "windows"}, s.OS) {
 			return errors.New("虚拟机需要选择 BIOS 或 UEFI，以及 Linux 或 Windows")
 		}
 		if s.Native || len(s.Command) > 0 {

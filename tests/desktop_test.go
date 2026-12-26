@@ -51,7 +51,7 @@ func TestWindowsDesktop(t *testing.T) {
 $r = [IO.StreamReader]::new($c.GetStream())
 $r.ReadLine()
 $c.Close()`
-	c.tool("exec", map[string]string{"machine": id + "/client", "command": cmd}, &result)
+	c.tool("exec", map[string]any{"machine": id + "/client", "command": cmd, "timeout_seconds": 180}, &result)
 	if result.Exit != 0 || strings.TrimSpace(result.Output) != id {
 		t.Fatalf("Windows 客户端读取 Linux 服务失败，%s", result.Output)
 	}

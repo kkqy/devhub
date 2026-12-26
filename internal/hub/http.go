@@ -24,6 +24,7 @@ func send(w http.ResponseWriter, data any, err error) {
 
 func (h *Hub) Handler() http.Handler {
 	mux := http.NewServeMux()
+	h.imageRoutes(mux)
 	mux.Handle("/mcp", h.mcpHandler())
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		state, err := h.State(r.Context())
