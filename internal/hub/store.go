@@ -23,13 +23,17 @@ type Hub struct {
 	demo      bool
 	jobs      sync.WaitGroup
 	// 从空闲切换到操作中只需短暂占用，部署不同环境可以并行。
-	change  sync.Mutex
-	metrics sync.RWMutex
-	host    Host
-	samples map[string]Sample
-	history []Point
-	last    time.Time
-	issue   string
+	change        sync.Mutex
+	metrics       sync.RWMutex
+	nodes         map[string]*node
+	order         []string
+	lease         int
+	leaseDefault  int
+	reschedule    chan struct{}
+	creating      map[string]context.CancelFunc
+	templateMu    sync.RWMutex
+	baseTemplates []Template
+	sessions      sync.Map
 }
 
 func Open(path string, engine Engine, templates []Template) (*Hub, error) {
@@ -40,15 +44,43 @@ func Open(path string, engine Engine, templates []Template) (*Hub, error) {
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS environments(id TEXT PRIMARY KEY,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS events(sequence INTEGER PRIMARY KEY,body TEXT NOT NULL);
- UPDATE environments SET body=json_set(body,'$.phase','failed','$.problem','运行服务重启，操作未完成，请重置或释放环境')
- WHERE json_extract(body,'$.phase') NOT IN ('active','failed');`)
+ CREATE TABLE IF NOT EXISTS scheduling(id INTEGER PRIMARY KEY,body TEXT NOT NULL);
+ INSERT OR IGNORE INTO scheduling(id,body) VALUES(1,'{}');
+ UPDATE environments SET body=json_set(json_remove(body,'$.pending','$.upcoming','$.restoring'),'$.phase','failed','$.problem','运行服务重启，操作未完成，请重置或释放环境')
+ WHERE json_extract(body,'$.phase') NOT IN ('active','failed','queued','expired','cancelled');`)
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	h := &Hub{db: db, engine: engine, templates: templates}
-	if d, ok := engine.(*Docker); ok {
-		if err := h.openImages(d.images, cmp.Or(os.Getenv("DEVHUB_WINDOWS_WORKER"), d.worker+".exe"), d); err != nil {
+	defaults, lease, err := limits()
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	local := &node{Engine: engine, defaults: defaults, status: NodeStatus{Name: localNode, nodeLimits: defaults, Accel: cmp.Or(os.Getenv("DEVHUB_VM_ACCEL"), "kvm")}}
+	h := &Hub{
+		db: db, engine: engine, templates: templates, baseTemplates: templates,
+		nodes: map[string]*node{localNode: local}, order: []string{localNode},
+		lease: lease, leaseDefault: lease, reschedule: make(chan struct{}, 1),
+		creating: map[string]context.CancelFunc{},
+	}
+	if err := h.openCatalog(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	docker, ok := engine.(*Docker)
+	if ok {
+		if err := h.attach(os.Getenv("DEVHUB_NODES")); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	if err := h.loadSettings(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if ok {
+		if err := h.openImages(docker.images, cmp.Or(os.Getenv("DEVHUB_WINDOWS_WORKER"), docker.worker+".exe"), docker); err != nil {
 			db.Close()
 			return nil, err
 		}
@@ -78,12 +110,13 @@ func (h *Hub) get(id string) (Environment, error) {
 	var e Environment
 	err := h.db.QueryRow("SELECT body FROM environments WHERE id = ?", id).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
-		return e, errors.New("未找到环境，可能已释放")
+		return e, missingEnv
 	}
 	if err != nil {
 		return e, err
 	}
 	err = json.Unmarshal([]byte(data), &e)
+	e.Node = cmp.Or(e.Node, localNode)
 	return e, err
 }
 
@@ -116,49 +149,78 @@ func (h *Hub) record(event Event) {
 }
 
 func (h *Hub) Sample(ctx context.Context) {
-	nodes, err := h.engine.List(ctx)
-	var host Host
-	if err == nil {
-		host, err = h.engine.Metrics(ctx, nodes)
+	var group sync.WaitGroup
+	for _, name := range h.order {
+		n := h.node(name)
+		group.Go(func() {
+			n.sampling.Lock()
+			defer n.sampling.Unlock()
+			ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			defer cancel()
+			ms, err := n.List(ctx)
+			var host Host
+			if err == nil {
+				host, err = n.Metrics(ctx, ms)
+			}
+			h.metrics.Lock()
+			defer h.metrics.Unlock()
+			s := &n.status
+			if err != nil {
+				s.Issue = err.Error()
+				return
+			}
+			s.Issue = ""
+			s.Host = host
+			s.Updated = time.Now()
+			if r, ok := n.Engine.(*remoteEngine); ok {
+				s.Disks = r.disks
+				s.Accel = r.accel
+			}
+			if host.Total > 0 {
+				s.History = append(s.History, Point{s.Updated, host.CPU, float64(host.Memory) * 100 / float64(host.Total)})
+				if len(s.History) > 721 {
+					s.History = s.History[len(s.History)-721:]
+				}
+			}
+			n.samples = map[string]Sample{}
+			trends := map[string][]Point{}
+			for _, m := range ms {
+				n.samples[m.ID] = m.Sample
+				series := n.trends[m.ID]
+				if m.State == "running" && m.Limit > 0 {
+					series = append(series, Point{s.Updated, m.CPU, float64(m.Memory) * 100 / float64(m.Limit)})
+					if len(series) > 720 {
+						series = series[len(series)-720:]
+					}
+				}
+				trends[m.ID] = series
+			}
+			n.trends = trends
+		})
 	}
-	h.metrics.Lock()
-	defer h.metrics.Unlock()
-	if err != nil {
-		h.issue = err.Error()
-		return
-	}
-	h.issue = ""
-	h.last = time.Now()
-	h.host = host
-	h.samples = map[string]Sample{}
-	for _, m := range nodes {
-		h.samples[m.ID] = m.Sample
-	}
-	if host.Total != 0 {
-		point := Point{At: h.last, CPU: host.CPU, Memory: float64(host.Memory) / float64(host.Total) * 100}
-		h.history = append(h.history, point)
-		if len(h.history) > 721 {
-			h.history = h.history[len(h.history)-721:]
-		}
-	}
+	group.Wait()
 }
 
 func (h *Hub) Monitor(ctx context.Context) {
 	h.Sample(ctx)
+	h.maintain(ctx)
 	tick := time.Tick(5 * time.Second)
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-h.reschedule:
+			h.maintain(ctx)
 		case <-tick:
 			h.Sample(ctx)
+			h.maintain(ctx)
 		}
 	}
 }
 
 // 同时匹配记录中的 ID 和 Docker 标签，避免按可复用的容器名操作其他项目。
 func owner(m Instance, e Environment) (Allocation, bool) {
-	if m.Environment != e.ID {
+	if m.Environment != e.ID || m.Node != "" && m.Node != cmp.Or(e.Node, localNode) {
 		return Allocation{}, false
 	}
 	for _, a := range e.Machines {
@@ -169,55 +231,111 @@ func owner(m Instance, e Environment) (Allocation, bool) {
 	return Allocation{}, false
 }
 
+func (m *Instance) describe(a Allocation) {
+	m.Managed, m.Worker = true, !a.Native
+	m.Image, m.OS, m.Cores = a.Image, a.OS, a.CPU
+	if m.Limit == 0 {
+		m.Limit = uint64(a.Memory) << 20
+	}
+	for _, port := range a.Ports {
+		m.Ports = append(m.Ports, fmt.Sprintf("%d/tcp → 来宾 %d", port, port))
+	}
+}
+
 func (h *Hub) State(ctx context.Context) (State, error) {
-	s := State{Templates: h.templates, Demo: h.demo}
+	u := actor(ctx)
+	s := State{Templates: h.templateView(u), Demo: h.demo, User: u, Alerts: []string{}, Machines: []Instance{}, Environments: []Environment{}, Events: []Event{}}
+	if u.admin() {
+		edited, err := readRows[Template](h.db, "SELECT body FROM template_edits")
+		if err != nil {
+			return s, err
+		}
+		for _, v := range edited {
+			s.Edited = append(s.Edited, v.ID)
+		}
+	}
 	s.Images = h.imageList()
 	var err error
-	s.Environments, err = readRows[Environment](h.db, "SELECT body FROM environments ORDER BY rowid DESC")
+	if s.Snapshots, err = h.snapshots(ctx); err != nil {
+		return s, err
+	}
+	envs, err := readRows[Environment](h.db, "SELECT body FROM environments ORDER BY rowid DESC")
 	if err != nil {
 		return s, err
 	}
-	s.Events, err = readRows[Event](h.db, "SELECT body FROM events ORDER BY sequence DESC LIMIT 200")
+	byID := map[string]Environment{}
+	for _, e := range envs {
+		e.Node = cmp.Or(e.Node, localNode)
+		byID[e.ID] = e
+		if u.sees(e) {
+			s.Environments = append(s.Environments, u.environmentView(e))
+		}
+	}
+	events, err := readRows[Event](h.db, "SELECT body FROM events ORDER BY sequence DESC LIMIT 200")
 	if err != nil {
 		return s, err
 	}
-	nodes, listErr := h.engine.List(ctx)
+	for _, ev := range events {
+		if u.admin() || ev.Environment != "" && u.sees(byID[ev.Environment]) {
+			if u.Role == "viewer" && ev.Error != "" {
+				ev.Error = "操作失败，请联系项目操作员查看详情"
+			}
+			s.Events = append(s.Events, ev)
+		}
+	}
+	rows := h.inspect(ctx, envs, s.Images.Jobs)
 	h.metrics.RLock()
 	defer h.metrics.RUnlock()
-	s.Host, s.Updated, s.Error = h.host, h.last, h.issue
-	s.History = slices.Clone(h.history)
-	s.Machines = []Instance{}
-	if listErr != nil {
-		s.Error = listErr.Error()
-		return s, nil
-	}
-	envs := map[string]Environment{}
-	for _, e := range s.Environments {
-		envs[e.ID] = e
-	}
-	for _, m := range nodes {
-		if slices.ContainsFunc(s.Images.Jobs, func(j ImageJob) bool { return j.Container == m.ID }) {
-			continue
+	s.DefaultLease = h.lease
+	for _, row := range rows {
+		n := h.node(row.Name)
+		s.Nodes = append(s.Nodes, row.NodeStatus)
+		if row.Name == localNode {
+			s.Host, s.Updated, s.Error = row.Host, row.Updated, row.Issue
+			s.History = row.History
 		}
-		if a, ok := owner(m, envs[m.Environment]); ok {
-			m.Managed = true
-			m.Image, m.OS, m.Cores = a.Image, a.OS, a.CPU
-			m.Worker = !a.Native
-			m.Limit = uint64(a.Memory) << 20
-			for _, port := range a.Ports {
-				m.Ports = append(m.Ports, fmt.Sprintf("%d/tcp → 来宾 %d", port, port))
+		if row.Issue != "" {
+			s.Alerts = append(s.Alerts, row.Name+" · "+row.Issue)
+		}
+		if row.Host.Pressure >= row.PressurePercent {
+			s.Alerts = append(s.Alerts, fmt.Sprintf("%s · 内存压力 %.2f%%，已达到 %g%% 阈值，暂停新分配", row.Name, row.Host.Pressure, row.PressurePercent))
+		}
+		if row.Available < 512 {
+			s.Alerts = append(s.Alerts, row.Name+" · 可分配内存低于 512 MiB")
+		}
+		if row.Host.Capacity > 0 && row.Host.Disk > row.Host.Capacity/10*9 {
+			s.Alerts = append(s.Alerts, row.Name+" · 磁盘已使用超过 90%")
+		}
+		for _, m := range row.machines {
+			if slices.ContainsFunc(s.Images.Jobs, func(j ImageJob) bool { return j.Container == m.ID }) {
+				continue
 			}
-		} else {
-			m.Managed, m.Worker = false, false
-			m.Environment, m.Role, m.Kind = "", "", "container"
-		}
-		if stats, ok := h.samples[m.ID]; ok && m.State == "running" {
-			if stats.Limit == 0 {
-				stats.Limit = m.Limit
+			e := byID[m.Environment]
+			if a, ok := owner(m, e); ok {
+				if !u.sees(e) {
+					continue
+				}
+				m.describe(a)
+			} else {
+				if !u.admin() {
+					continue
+				}
+				if m.Environment != "" {
+					s.Orphans = append(s.Orphans, row.Name+" · "+m.Name+" · "+m.Environment)
+				}
+				m.Managed, m.Worker = false, false
+				m.Environment, m.Role, m.Kind = "", "", "container"
 			}
-			m.Sample = stats
+			if trend := n.trends[m.ID]; len(trend) > 0 {
+				m.History = trend[max(0, len(trend)-60):]
+			}
+			s.Machines = append(s.Machines, m)
 		}
-		s.Machines = append(s.Machines, m)
 	}
+	// 总览允许部分节点离线。各节点的连接错误仍保留在节点列表与告警中。
+	if s.Error != "" && slices.ContainsFunc(s.Nodes, func(node NodeStatus) bool { return node.Issue == "" }) {
+		s.Error = ""
+	}
+	s.Images = visibleImages(u, s.Images)
 	return s, nil
 }

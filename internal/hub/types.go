@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,16 +21,20 @@ import (
 
 // Spec 表示模板中的一个角色。内存单位为 MiB，CPU 单位为核。
 type Spec struct {
-	Role     string   `json:"role" yaml:"role"`
-	Kind     string   `json:"kind" yaml:"kind"`
-	Image    string   `json:"image" yaml:"image"`
-	OS       string   `json:"os,omitempty" yaml:"os"`
-	CPU      int      `json:"cpu" yaml:"cpu"`
-	Memory   int      `json:"memory" yaml:"memory"`
-	Command  []string `json:"command,omitempty" yaml:"command"`
-	Native   bool     `json:"native,omitzero" yaml:"native"`
-	Firmware string   `json:"firmware,omitempty" yaml:"firmware"`
-	Ports    []int    `json:"ports,omitempty" yaml:"ports" jsonschema:"虚拟机内供同任务其他机器访问的 TCP 端口，如 [9001]"`
+	Env      map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
+	Init     string            `json:"init,omitempty" yaml:"init,omitempty"`
+	Ready    string            `json:"ready,omitempty" yaml:"ready,omitempty" jsonschema:"应用就绪的 TCP 地址，如 127.0.0.1:9000"`
+	Publish  []int             `json:"publish,omitempty" yaml:"publish,omitempty" jsonschema:"在宿主机回环地址随机映射的容器 TCP 端口"`
+	Role     string            `json:"role" yaml:"role"`
+	Kind     string            `json:"kind" yaml:"kind"`
+	Image    string            `json:"image" yaml:"image"`
+	OS       string            `json:"os,omitempty" yaml:"os"`
+	CPU      int               `json:"cpu" yaml:"cpu"`
+	Memory   int               `json:"memory" yaml:"memory"`
+	Command  []string          `json:"command,omitempty" yaml:"command"`
+	Native   bool              `json:"native,omitzero" yaml:"native"`
+	Firmware string            `json:"firmware,omitempty" yaml:"firmware"`
+	Ports    []int             `json:"ports,omitempty" yaml:"ports" jsonschema:"虚拟机内供同任务其他机器访问的 TCP 端口，如 [9001]"`
 }
 
 type Template struct {
@@ -38,22 +45,41 @@ type Template struct {
 }
 
 type Allocation struct {
+	Restored bool `json:"restored,omitzero"`
 	Spec
 	ID string `json:"id,omitempty"`
 }
 
 type Environment struct {
-	ID       string       `json:"id"`
-	Name     string       `json:"name"`
-	Template string       `json:"template"`
-	Created  time.Time    `json:"created"`
-	Phase    string       `json:"phase"`
-	Problem  string       `json:"problem,omitempty"`
-	Network  string       `json:"network"`
-	Machines []Allocation `json:"machines"`
+	Restoring     string       `json:"restoring,omitempty"`
+	Upcoming      []Allocation `json:"upcoming,omitempty"`
+	RequestedNode string       `json:"requested_node,omitempty"`
+	Pending       string       `json:"pending,omitempty"`
+	Node          string       `json:"node"`
+	Project       string       `json:"project,omitempty"`
+	TaskID        string       `json:"task_id,omitempty"`
+	Owner         string       `json:"owner,omitempty"`
+	ExpiresAt     time.Time    `json:"expires_at,omitzero"`
+	LastActive    time.Time    `json:"last_active,omitzero"`
+	LeaseMinutes  int          `json:"lease_minutes,omitzero"`
+	Pinned        bool         `json:"pinned,omitzero"`
+	QueueReason   string       `json:"queue_reason,omitempty"`
+	Snapshot      string       `json:"snapshot,omitempty"`
+	Source        string       `json:"source,omitempty"`
+	ID            string       `json:"id"`
+	Name          string       `json:"name"`
+	Template      string       `json:"template"`
+	Created       time.Time    `json:"created"`
+	Phase         string       `json:"phase"`
+	Problem       string       `json:"problem,omitempty"`
+	Network       string       `json:"network"`
+	Machines      []Allocation `json:"machines"`
 }
 
 type Instance struct {
+	Node        string    `json:"node"`
+	History     []Point   `json:"history,omitempty"`
+	Disk        uint64    `json:"disk"`
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
 	Kind        string    `json:"kind"`
@@ -83,6 +109,7 @@ type Sample struct {
 }
 
 type Host struct {
+	Pressure float64  `json:"memory_pressure"`
 	Name     string   `json:"name"`
 	Version  string   `json:"version"`
 	Platform string   `json:"platform"`
@@ -100,13 +127,23 @@ type Point struct {
 	Memory float64   `json:"memory"`
 }
 type Event struct {
-	At     time.Time `json:"at"`
-	Name   string    `json:"name"`
-	Action string    `json:"action"`
-	Source string    `json:"source"`
-	Error  string    `json:"error,omitempty"`
+	Environment string    `json:"environment,omitempty"`
+	Owner       string    `json:"owner,omitempty"`
+	Node        string    `json:"node,omitempty"`
+	At          time.Time `json:"at"`
+	Name        string    `json:"name"`
+	Action      string    `json:"action"`
+	Source      string    `json:"source"`
+	Error       string    `json:"error,omitempty"`
 }
 type State struct {
+	DefaultLease int           `json:"default_lease_minutes"`
+	Edited       []string      `json:"edited_templates,omitempty"`
+	Snapshots    []Snapshot    `json:"snapshots"`
+	User         Identity      `json:"user"`
+	Nodes        []NodeStatus  `json:"nodes"`
+	Alerts       []string      `json:"alerts"`
+	Orphans      []string      `json:"orphans,omitempty"`
 	Images       ImageList     `json:"images"`
 	Demo         bool          `json:"demo"`
 	Auth         bool          `json:"auth"`
@@ -143,6 +180,32 @@ func (s *Spec) prepare() error {
 	if s.Image == "" {
 		return errors.New("请填写镜像名")
 	}
+	for i, port := range s.Publish {
+		if port < 1 || port > 65535 || port == 17671 || slices.Contains(s.Publish[:i], port) {
+			return errors.New("发布端口无效、重复或为 Worker 保留端口")
+		}
+		if s.Kind == "vm" && !slices.Contains(s.Ports, port) {
+			return errors.New("虚拟机的发布端口也须在来宾 TCP 端口列表中")
+		}
+	}
+	if s.Ready != "" {
+		_, raw, err := net.SplitHostPort(s.Ready)
+		port, numErr := strconv.Atoi(raw)
+		if err != nil || numErr != nil || port < 1 || port > 65535 {
+			return errors.New("请输入有效的就绪检测地址，例如 127.0.0.1:9000")
+		}
+	}
+	for k := range s.Env {
+		if k == "" || strings.ContainsAny(k, "=\x00") {
+			return errors.New("环境变量名称无效")
+		}
+	}
+	if s.Kind == "vm" && len(s.Env) > 0 {
+		return errors.New("虚拟机请通过初始化脚本设置环境变量")
+	}
+	if s.Native && s.Init != "" {
+		return errors.New("初始化脚本需要 Worker")
+	}
 	switch s.Kind {
 	case "container":
 		if len(s.Ports) > 0 {
@@ -177,6 +240,14 @@ func (s *Spec) prepare() error {
 	}
 	if s.CPU < 1 || s.Memory < 64 {
 		return errors.New("至少分配 1 个 CPU 核心和 64 MiB 内存")
+	}
+	return checkLimits(s.CPU, s.Memory)
+}
+
+func checkLimits(cpu, memory int) error {
+	// 配额要换算成纳核和字节。换算前检查范围，避免溢出成为无限制。
+	if cpu > math.MaxInt32 || memory > math.MaxInt32-512 {
+		return errors.New("CPU 或内存数值超出支持范围")
 	}
 	return nil
 }

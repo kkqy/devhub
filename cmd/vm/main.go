@@ -3,6 +3,8 @@ package main
 
 import (
 	"cmp"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -12,6 +14,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"devhub/internal/winimage"
 )
 
 func main() {
@@ -21,8 +25,32 @@ func main() {
 }
 
 func run(params []string) error {
+	if len(params) == 1 {
+		switch params[0] {
+		case "console_frame":
+			frame, err := winimage.Frame(context.Background(), ".")
+			if err != nil {
+				return err
+			}
+			_, err = os.Stdout.Write(frame)
+			return err
+		case "console_input":
+			var event winimage.Input
+			if err := json.NewDecoder(os.Stdin).Decode(&event); err != nil {
+				return err
+			}
+			return winimage.Send(context.Background(), ".", event)
+		}
+	}
 	if len(params) < 3 {
 		return errors.New("请指定 CPU 核心数、内存 MiB 和固件类型")
+	}
+	linuxSeed := params[0] == "linux-init"
+	if linuxSeed || params[0] == "linux-verify" {
+		if len(params) != 4 {
+			return errors.New("请提供 Linux 制作机配置")
+		}
+		params = params[1:]
 	}
 	install, verify := params[0] == "install", params[0] == "verify"
 	cpu, memory, firmware := params[0], params[1], params[2]
@@ -55,7 +83,7 @@ func run(params []string) error {
 
 	// 只有应用端口在任务网络内可见。Worker 由承载容器通过回环地址访问。
 	network := "user,id=lan,hostfwd=tcp:127.0.0.1:17671-:17671"
-	if install {
+	if install || linuxSeed {
 		// 首次配置时离线，保留显式转发的 Worker 端口。验证和预装使用正常网络。
 		network += ",restrict=on"
 	}
@@ -78,13 +106,17 @@ func run(params []string) error {
 		"-drive", "file=disk.qcow2,format=qcow2,if=none,id=os", "-device", "ide-hd,drive=os,bus=ide.0,bootindex=1",
 		"-netdev", network, "-device", "e1000e,netdev=lan",
 	}
-	if install || verify {
-		args = append(args, "-qmp", "unix:console.sock,server=on,wait=off")
+	args = append(args, "-qmp", "unix:console.sock,server=on,wait=off")
+	if !secure {
+		args = append(args, "-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0")
 	}
 	if install {
 		args = append(args,
 			"-drive", "file=install.iso,media=cdrom,readonly=on,format=raw,if=none,id=win", "-device", "ide-cd,drive=win,bus=ide.1,bootindex=2",
 			"-drive", "file=answer.iso,media=cdrom,readonly=on,format=raw,if=none,id=seed", "-device", "ide-cd,drive=seed,bus=ide.2")
+	}
+	if linuxSeed {
+		args = append(args, "-drive", "file=answer.iso,media=cdrom,readonly=on,format=raw,if=none,id=seed", "-device", "ide-cd,drive=seed,bus=ide.1")
 	}
 	if firmware == "uefi" {
 		ovmf := cmp.Or(os.Getenv("DEVHUB_OVMF"), "/usr/share/OVMF")

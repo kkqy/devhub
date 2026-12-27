@@ -4,7 +4,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/subtle"
 	"embed"
 	"errors"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -38,16 +36,32 @@ func run() error {
 	if len(os.Args) > 1 {
 		mode = os.Args[1]
 	}
-	if mode != "serve" && mode != "demo" && mode != "runtime" {
-		return errors.New("使用 devhub serve、devhub runtime 或 devhub demo")
+	if mode != "serve" && mode != "demo" && mode != "runtime" && mode != "node" && mode != "backup" {
+		return errors.New("使用 devhub serve、devhub runtime、devhub node、devhub backup 或 devhub demo")
 	}
 	listen := cmp.Or(os.Getenv("DEVHUB_LISTEN"), "127.0.0.1:8080")
 	token := os.Getenv("DEVHUB_TOKEN")
 	socket := os.Getenv("DEVHUB_RUNTIME_SOCKET")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	dir := cmp.Or(os.Getenv("DEVHUB_DATA"), "data")
+	if mode == "backup" {
+		file, err := hub.Backup(ctx, dir)
+		if err != nil {
+			return err
+		}
+		fmt.Println(file)
+		return nil
+	}
 	var handler http.Handler
-	if mode == "serve" && socket != "" {
+	if mode == "node" {
+		key := os.Getenv("DEVHUB_NODE_TOKEN")
+		if key == "" {
+			return errors.New("独立节点必须配置 DEVHUB_NODE_TOKEN")
+		}
+		engine := hub.NewDocker(cmp.Or(os.Getenv("DEVHUB_DOCKER_SOCKET"), "/var/run/docker.sock"), cmp.Or(os.Getenv("DEVHUB_IMAGES"), "images"), cmp.Or(os.Getenv("DEVHUB_VM_IMAGE"), "devhub-runtime:local"), cmp.Or(os.Getenv("DEVHUB_WORKER"), "./devhub-worker"))
+		handler = hub.NodeHandler(engine, key)
+	} else if mode == "serve" && socket != "" {
 		handler = proxy(socket)
 	} else {
 		templates, err := hub.LoadTemplates(cmp.Or(os.Getenv("DEVHUB_TEMPLATES"), "templates"))
@@ -58,7 +72,6 @@ func run() error {
 		if mode == "demo" {
 			h, err = hub.Demo(templates)
 		} else {
-			dir := cmp.Or(os.Getenv("DEVHUB_DATA"), "data")
 			if err := os.MkdirAll(dir, 0755); err != nil {
 				return err
 			}
@@ -73,8 +86,16 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		defer h.Close()
-		go h.Monitor(ctx)
+		monitored := make(chan struct{})
+		go func() {
+			defer close(monitored)
+			h.Monitor(ctx)
+		}()
+		defer func() {
+			stop()
+			<-monitored
+			h.Close()
+		}()
 		handler = h.Handler()
 	}
 	var ln net.Listener
@@ -91,7 +112,13 @@ func run() error {
 		ln, err = net.Listen("unix", socket)
 	} else {
 		ln, err = net.Listen("tcp", listen)
-		handler = public(handler, token)
+		if mode != "node" {
+			accounts, err := hub.Accounts(token, os.Getenv("DEVHUB_ACCOUNTS"))
+			if err != nil {
+				return err
+			}
+			handler = publicWithAccounts(handler, accounts)
+		}
 	}
 	if err != nil {
 		return err
@@ -116,6 +143,11 @@ func proxy(socket string) http.Handler {
 			r.Out.URL.Scheme = "http"
 			r.Out.URL.Host = "devhub"
 			r.Out.Host = r.In.Host
+			// 身份由网关决定，向运行端转发时从已验证的请求中重新写入。
+			if value := r.In.Header.Get(hub.IdentityHeader); value != "" {
+				r.Out.Header.Set(hub.IdentityHeader, value)
+				r.Out.Header.Set("X-DevHub-Auth", "enabled")
+			}
 		},
 		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
@@ -130,22 +162,21 @@ func proxy(socket string) http.Handler {
 }
 
 func public(handler http.Handler, token string) http.Handler {
+	accounts, _ := hub.Accounts(token, "")
+	return publicWithAccounts(handler, accounts)
+}
+
+func publicWithAccounts(handler http.Handler, accounts []hub.Account) http.Handler {
 	mux := http.NewServeMux()
 	private := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		r.Header.Del("X-DevHub-Auth")
-		if token != "" {
-			scheme, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-			if !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare([]byte(key), []byte(token)) != 1 {
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("WWW-Authenticate", "Bearer")
-				w.WriteHeader(http.StatusUnauthorized)
-				io.WriteString(w, `{"error":"请输入有效的访问令牌"}`)
-				return
-			}
-			r.Header.Set("X-DevHub-Auth", "enabled")
+		if !hub.Authenticate(r, accounts) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"error":"请输入有效的访问令牌"}`)
+			return
 		}
-		r.Header.Del("Authorization")
 		handler.ServeHTTP(w, r)
 	})
 	mux.Handle("/api/", private)

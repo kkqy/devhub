@@ -35,6 +35,7 @@ import {
 } from './panels.js'
 import { imagePage, imageAction, changeSource, submitImageForm } from './images.js'
 
+import { fleet, snapshotsPage, workAction, submitWork } from './workbench.js'
 const $ = (id) => document.getElementById(id)
 let timer, pending, toastTimer, noticeIndex
 document.documentElement.dataset.theme = ui.theme
@@ -48,7 +49,8 @@ export function toast(msg, bad = false) {
 
 export async function api(path, options = {}) {
   const token = sessionStorage.getItem('devhub-token')
-  const headers = token ? { Authorization: 'Bearer ' + token } : {}
+  const headers = { ...options.headers }
+  if (token) headers.Authorization = 'Bearer ' + token
   if (options.json != null) {
     headers['Content-Type'] = 'application/json'
     options.body = JSON.stringify(options.json)
@@ -65,6 +67,7 @@ export async function api(path, options = {}) {
     throw new Error(info.error || '请求失败（' + res.status + '）')
   }
   if (options.binary) return res.blob()
+  if (options.text) return res.text()
   return res.json()
 }
 
@@ -104,14 +107,27 @@ function render(full = false) {
   if (!$('content')) $('app').innerHTML = frame()
   chrome()
   const page = ui.page
-  if (page === 'images') {
-    if (full || !$('content').contains(document.activeElement?.closest('button:focus-visible')))
-      $('content').innerHTML = imagePage()
+  if (['images', 'nodes', 'snapshots'].includes(page)) {
+    const focused = $('content').querySelector('button:focus-visible')
+    if (full || !focused || focused.dataset.act === 'wb-settings') {
+      $('content').innerHTML =
+        page === 'nodes' ? fleet() : page === 'snapshots' ? snapshotsPage() : imagePage()
+      if (focused?.dataset.act === 'wb-settings')
+        $('content')
+          .querySelector(`[data-act="wb-settings"][data-id="${focused.dataset.id}"]`)
+          ?.focus({ preventScroll: true })
+    }
+    if (ui.detail && ui.tab === 'info' && !$('dialog').open) showDetail(ui.detail, false)
     return
   }
   const hasList = !['templates', 'mcp'].includes(page)
   if (!hasList) {
-    if (full || !$('content').children.length)
+    if (
+      full ||
+      !$('content').children.length ||
+      (page === 'templates' &&
+        !$('content').contains(document.activeElement?.closest('button:focus-visible')))
+    )
       $('content').innerHTML = page === 'templates' ? templates() : mcpPage()
     return
   }
@@ -145,7 +161,17 @@ function renderRows() {
 function schedule() {
   clearTimeout(timer)
   if (!ui.data || document.hidden) return
-  const changing = ui.data.environments.some((e) => !['active', 'failed'].includes(e.phase))
+  const changing = ui.data.environments.some((e) =>
+    [
+      'creating',
+      'changing',
+      'releasing',
+      'resetting',
+      'restoring',
+      'snapshotting',
+      'exporting',
+    ].includes(e.phase),
+  )
   const building =
     ui.page === 'images' &&
     ui.data.images.jobs?.some((j) => !['failed', 'paused', 'review'].includes(j.stage))
@@ -161,6 +187,10 @@ export async function refresh(manual = false) {
     try {
       const initial = !ui.data
       const data = await api('state')
+      data.images.jobs ||= []
+      data.images.disks ||= []
+      data.images.media ||= []
+      data.images.sources ||= []
       ui.data = data
       if (initial) route()
       else render()
@@ -218,7 +248,17 @@ function openMenu(trigger, html, wide = false) {
 export function operations(type, id) {
   const m = type === 'machine' ? machine(id) : null
   const e = env(m?.environment || id)
-  if (!e || !['active', 'failed'].includes(e.phase)) return ''
+  if (!e || ui.data.user.role === 'viewer') return ''
+  if (type === 'env' && ['creating', 'queued', 'cancelled'].includes(e.phase)) {
+    const cancelled = e.phase === 'cancelled'
+    return (
+      `<button data-act="operate" data-op="${cancelled ? 'retry' : 'cancel'}" data-id="${e.id}">${icon(cancelled ? 'RefreshCw' : 'CircleX', 16)}${cancelled ? '重试创建' : '取消创建'}</button>` +
+      (cancelled
+        ? `<button class="danger" data-act="operate" data-op="release" data-id="${e.id}">${icon('Trash2', 16)}移除记录</button>`
+        : '')
+    )
+  }
+  if (!['active', 'failed', 'expired'].includes(e.phase)) return ''
   let list = []
   if (m) {
     if (m.state === 'running') list = ['restart', 'pause', 'stop']
@@ -227,13 +267,31 @@ export function operations(type, id) {
     else list = ['start']
     if (e.machines.length > 1) list.push('delete')
     else list.push('release')
-  } else list = ['reset', 'release']
+  } else {
+    if (e.phase === 'failed' && !e.network && !e.machines.some((a) => a.id)) list = ['retry', 'release']
+    else {
+      const stopped = e.machines.every((a) =>
+        ['exited', 'created', 'stopped'].includes(machine(a.id)?.state),
+      )
+      list = [stopped ? 'start' : 'stop', 'reset', 'release']
+    }
+  }
+  let extra = ''
+  if (type === 'env' && e.network) {
+    const item = (key, svg, text) =>
+      `<button data-act="wb-${key}" data-id="${e.id}">${icon(svg, 16)}${text}</button>`
+    extra += item('lease', 'Clock', '管理租约')
+    if (e.machines.every((a) => ['exited', 'created', 'stopped'].includes(machine(a.id)?.state)))
+      extra += item('save', 'FileClock', '保存快照')
+    else if (e.phase === 'active') extra += item('ready', 'CheckCheck', '检查就绪')
+  }
   const add =
     type === 'env' && e.phase === 'active'
       ? `<button data-act="add" data-id="${id}">${icon('Plus', 16)}添加机器</button>`
       : ''
   return (
     add +
+    extra +
     list
       .map(
         (op) =>
@@ -255,7 +313,7 @@ function account(t) {
   const logout = ui.data.auth ? `<button data-act="logout">${icon('LogOut')}退出登录</button>` : ''
   openMenu(
     t,
-    `<div class="profile">${icon('ShieldCheck')}${ui.data.auth ? '令牌访问' : '未启用访问令牌'}</div>
+    `<div class="profile">${icon('ShieldCheck')}${esc(ui.data.user.name)} · ${esc({ admin: '管理员', operator: '项目运维', agent: 'Agent', viewer: '只读' }[ui.data.user.role])}</div>
  <button data-act="host">${icon('Server')}主机详情</button>
  <button data-act="mcp">${icon('Plug')}MCP 接入</button>${logout}`,
   )
@@ -352,6 +410,7 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('[type=submit]')
   if (submit) submit.disabled = true
   try {
+    if (form.id.startsWith('wb-')) return await submitWork(form)
     if (form.id.startsWith('image-')) return await submitImageForm(form)
     if (form.id === 'transfer-form') return await runTransfer(form)
     await submitForm(form)
@@ -384,6 +443,7 @@ document.addEventListener('click', async (e) => {
   const { id, op } = t.dataset
   const action = t.dataset.act || t.dataset.row
   try {
+    if (action?.startsWith('wb-')) return await workAction(action.slice(3), t)
     if (action?.startsWith('img')) return await imageAction(action, t)
     if (Object.hasOwn(pages, action)) {
       if (ui.page === action) route()

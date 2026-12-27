@@ -83,25 +83,30 @@ func (l *imageLibrary) runJob(ctx context.Context, j *ImageJob, p *imageProcess)
 			_, err = l.h.db.Exec("DELETE FROM image_jobs WHERE id=?", j.ID)
 			return err
 		}
-		if err = l.persist(j, "preparing"); err != nil {
-			return err
-		}
+		return l.persist(j, "waiting")
 	}
 	if j.Stage == "preparing" {
-		if err := winimage.CheckISO(filepath.Join(l.dir, j.ISO)); err != nil {
-			return err
-		}
 		if err := os.Mkdir(work, 0700); err != nil {
 			return err
 		}
-		password, err := l.password(j.ID)
-		if err != nil {
-			return err
+		if j.OS == "linux" {
+			if err := l.seedLinux(ctx, *j); err != nil {
+				return err
+			}
+		} else {
+			if err := winimage.CheckISO(filepath.Join(l.dir, j.ISO)); err != nil {
+				return err
+			}
+			password, err := l.password(j.ID)
+			if err != nil {
+				return err
+			}
+			setup := winimage.Setup{Language: j.Language, Index: j.Index, Password: password, Activate: j.Activate}
+			if err = winimage.Seed(ctx, work, l.worker, setup); err != nil {
+				return err
+			}
 		}
-		setup := winimage.Setup{Language: j.Language, Index: j.Index, Password: password, Activate: j.Activate}
-		if err := winimage.Seed(ctx, work, l.worker, setup); err != nil {
-			return err
-		}
+		var err error
 		// 容器创建后先记录 ID，放弃任务时才能连同临时磁盘一起移除。
 		j.Container, err = l.runtime.launch(context.WithoutCancel(ctx), *j, false)
 		if err != nil {
@@ -229,17 +234,24 @@ func (l *imageLibrary) publish(j *ImageJob) error {
 	if _, err := os.Lstat(target + ".state"); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("同名固件目录已存在")
 	}
-	if err := os.Rename(filepath.Join(work, "firmware"), target+".state"); err != nil {
-		return err
+	_, firmwareErr := os.Stat(filepath.Join(work, "firmware"))
+	if firmwareErr == nil {
+		if err := os.Rename(filepath.Join(work, "firmware"), target+".state"); err != nil {
+			return err
+		}
+	} else if j.OS != "linux" && j.Parent == "" {
+		return firmwareErr
 	}
 	if err := winimage.Publish(filepath.Join(work, "disk.qcow2"), target); err != nil {
-		_ = os.Rename(target+".state", filepath.Join(work, "firmware"))
+		if firmwareErr == nil {
+			_ = os.Rename(target+".state", filepath.Join(work, "firmware"))
+		}
 		return err
 	}
 	if err := l.persist(j, "ready"); err != nil {
 		return err
 	}
-	l.h.record(Event{At: time.Now(), Name: j.Name, Source: "Web", Action: "保存 Windows 基盘"})
+	l.h.record(Event{At: time.Now(), Name: j.Name, Source: "Web", Action: "保存虚拟机基盘"})
 	if err := os.RemoveAll(work); err != nil {
 		log.Println("清理已保存基盘的制作目录失败", err)
 	}
@@ -285,7 +297,7 @@ func (l *imageLibrary) action(ctx context.Context, id, action string) error {
 		<-p.done
 		return nil
 	case "discard":
-		if j.Stage == "ready" || j.Stage == "publishing" {
+		if j.Stage == "ready" || j.Stage == "publishing" || j.Stage == "exporting" {
 			return errors.New("请从基盘列表管理已发布的镜像")
 		}
 		if p != nil {

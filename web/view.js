@@ -19,6 +19,8 @@ export const pages = {
   containers: ['容器', 'Container'],
   vms: ['虚拟机', 'Monitor'],
   images: ['镜像中心', 'HardDrive'],
+  snapshots: ['环境快照', 'FileClock'],
+  nodes: ['宿主机与队列', 'Server'],
   templates: ['环境模板', 'Boxes'],
   activity: ['操作记录', 'History'],
   mcp: ['MCP 接入', 'Plug'],
@@ -32,6 +34,8 @@ export const actions = {
   delete: ['移除', 'Trash2'],
   reset: ['重置环境', 'RefreshCcw'],
   release: ['释放环境', 'Trash2'],
+  cancel: ['取消创建', 'CircleX'],
+  retry: ['重试创建', 'RefreshCw'],
 }
 export const groups = {
   running: '运行中',
@@ -79,11 +83,28 @@ export const label = (m) => (m.managed ? m.role : m.name)
 export const empty = (glyph, title, desc = '', extra = '') =>
   `<div class="empty">${icon(glyph, 32)}<strong>${esc(title)}</strong>${desc ? `<p>${esc(desc)}</p>` : ''}${extra}</div>`
 export const tplName = (id) => ui.data.templates.find((t) => t.id === id)?.name || id || '自定义'
+export function leaseStatus(e) {
+  if (e.phase === 'queued') return '等待分配'
+  if (!e.network) return '—'
+  if (e.pinned) return '已固定'
+  return e.expires_at ? date(e.expires_at) : '长期保留'
+}
 export function envTag(e) {
-  const flags = { creating: '创建中', changing: '变更中', resetting: '重置中', releasing: '释放中' }
+  if (e.phase === 'queued') return tag('排队中', 'paused')
+  if (e.phase === 'expired') return tag('租约到期', 'stopped')
+  if (e.phase === 'cancelled') return tag('已取消', 'stopped')
+  const flags = {
+    restoring: '恢复中',
+    snapshotting: '保存中',
+    exporting: '另存中',
+    creating: '创建中',
+    changing: '变更中',
+    resetting: '重置中',
+    releasing: '释放中',
+  }
   if (flags[e.phase]) return tag(flags[e.phase], 'starting')
   if (e.phase === 'failed') return tag('操作失败', 'error')
-  if (ui.data.error) return tag('未连接', 'stopped')
+  if (ui.data.nodes.find((n) => n.name === e.node)?.error) return tag('未连接', 'stopped')
   const ms = ui.data.machines.filter((m) => m.environment === e.id)
   if (ms.length !== e.machines.length) return tag('资源缺失', 'error')
   if (ms.every((m) => status(m) === 'running')) return tag('运行中', 'running')
@@ -108,7 +129,7 @@ export function frame() {
     <p>工作空间</p>
     ${['overview', 'environments', 'containers', 'vms'].map(nav).join('')}
     <p>管理</p>
-    ${['images', 'templates', 'activity', 'mcp'].map(nav).join('')}
+    ${['nodes', 'images', 'snapshots', 'templates', 'activity', 'mcp'].map(nav).join('')}
    </nav>
    <div id="host-card"></div>
  </aside>
@@ -161,21 +182,33 @@ export function chrome() {
     : d.machines.filter((m) => m.kind === 'vm').length
   document.getElementById('host-card').innerHTML =
     `<button data-act="host" class="host-button" aria-label="主机详情">
-  <span class="host-icon">${icon('Server', 19)}<i class="${d.error ? 'error' : 'running'}"></i></span>
+  <span class="host-icon">${icon('Server', 19)}<i class="${d.nodes[0].error ? 'error' : 'running'}"></i></span>
   <span><strong>${esc(d.host.name || '宿主机')}</strong><small>${d.host.version ? 'Docker ' + esc(d.host.version) : '引擎未连接'}</small></span>
   ${icon('ChevronRight', 15)}</button>`
   document.getElementById('last-update').textContent =
     d.error || !Date.parse(d.updated) || Date.parse(d.updated) < 0 ? '' : '更新于 ' + clock(d.updated)
   document.getElementById('connection').innerHTML =
-    `${d.demo ? '<span class="demo">演示模式</span>' : ''}<span class="connection ${d.error ? 'error' : 'running'}"><i></i>${d.error ? '引擎离线' : '引擎在线'}</span>`
+    `${d.demo ? '<span class="demo">演示模式</span>' : ''}<span class="connection ${d.error ? 'error' : 'running'}"><i></i>${d.nodes.length > 1 ? d.nodes.filter((n) => !n.error).length + ' / ' + d.nodes.length + ' 节点在线' : d.error ? '引擎离线' : '引擎在线'}</span>`
   document.getElementById('offline').innerHTML = d.error
     ? `<div class="alert">${icon('CircleAlert')}${esc(d.error)}<button class="link" data-act="refresh">重试</button></div>`
     : ''
+  const queue = d.nodes.reduce((sum, n) => sum + n.queued, 0)
+  document.getElementById('count-nodes').textContent = queue || ''
+  if (ui.page === 'overview' && (d.alerts.length || queue) && !d.error) {
+    document.getElementById('offline').innerHTML =
+      `<div class="capacity-note">${icon('Activity', 18)}<span>${esc(d.alerts[0] || '等待分配资源')}${queue ? ' · ' + queue + ' 个任务排队中' : ''}</span><button class="link" data-act="nodes">查看调度</button></div>`
+  }
   const primary = document.getElementById('primary-action')
   const images = ui.page === 'images'
   primary.dataset.act = images ? 'imgBuild' : 'create'
-  primary.innerHTML = icon('Plus', 18) + (images ? '制作基盘' : '创建环境')
-  primary.disabled = !!d.error || (images && !!d.images.error)
+  primary.innerHTML = icon('Plus', 18) + (images ? '制作 Windows 基盘' : '创建环境')
+  primary.disabled = (images && !!(d.images.error || d.nodes[0].error)) || d.nodes.every((n) => n.error)
+  primary.hidden = d.user.role === 'viewer' || (images && d.user.role !== 'admin')
+  if (ui.page === 'templates' && d.user.role === 'admin') {
+    primary.dataset.act = 'wb-edit'
+    primary.innerHTML = icon('Plus', 18) + '新建模板'
+    primary.disabled = false
+  }
   document.querySelector('[data-act="theme"]').innerHTML = icon(ui.theme === 'dark' ? 'Sun' : 'Moon')
   document
     .querySelector('[data-act="theme"]')
@@ -369,7 +402,7 @@ export function machineRows() {
     (m) =>
       (!ui.filter || status(m) === ui.filter) &&
       (!kind || m.kind === kind) &&
-      includes(m.name, m.ip, m.image, m.role, m.id, env(m.environment)?.name),
+      includes(m.name, m.ip, m.node, m.image, m.role, m.id, env(m.environment)?.name),
   )
   if (!list.length) return emptyTable()
   const footer = pager(list.length)
@@ -385,7 +418,7 @@ export function machineRows() {
     <td class="mono">${esc(m.ip) || '—'}</td>
     <td>${useCell(m)}</td><td class="numeric">${m.state === 'running' && m.memory ? bytes(m.memory) : '—'}</td>
     <td><div class="row-actions"><button class="link" data-act="machine" data-id="${m.id}">详情</button>
-      ${m.managed ? button('machineMenu', 'Ellipsis', '更多操作 · ' + label(m), `data-id="${m.id}"`) : '<span class="spacer"></span>'}</div></td></tr>`
+      ${m.managed && ui.data.user.role !== 'viewer' ? button('machineMenu', 'Ellipsis', '更多操作 · ' + label(m), `data-id="${m.id}"`) : '<span class="spacer"></span>'}</div></td></tr>`
     })
     .join('')
   return (
@@ -395,22 +428,26 @@ export function machineRows() {
 }
 
 export function envRows() {
-  const list = ui.data.environments.filter((e) => includes(e.id, e.name, e.template))
+  const list = ui.data.environments.filter((e) =>
+    includes(e.id, e.name, e.template, e.owner, e.project, e.node, e.task_id),
+  )
   if (!list.length) return emptyTable()
   const footer = pager(list.length)
   const rows = slice(list)
     .map((e) => {
       const vms = e.machines.filter((a) => a.kind === 'vm').length
+      const allocated = e.network || e.machines.some((a) => a.id)
+      const counts = allocated ? `${e.machines.length - vms} 容器 · ${vms} 虚拟机` : '未分配资源'
       return `<tr data-row="env" data-id="${e.id}"><td><button class="item-name" data-act="env" data-id="${e.id}"><span class="resource-icon layers">${icon('Layers', 18)}</span>
     <span class="truncate"><strong>${esc(e.name)}</strong><small>${e.id}</small></span></button></td>
     <td>${envTag(e)}</td>
-    <td>${esc(tplName(e.template))}</td><td>${e.machines.length - vms} 容器 · ${vms} 虚拟机</td>
-    <td title="${date(e.created)}">${ago(e.created)}</td>
-    <td><div class="row-actions"><button class="link" data-act="env" data-id="${e.id}">详情</button>${button('envMenu', 'Ellipsis', '环境操作 · ' + e.name, `data-id="${e.id}"`)}</div></td></tr>`
+    <td><div class="truncate"><strong>${esc(e.project || tplName(e.template))}</strong><small>${esc(e.owner || 'admin')} · ${esc(e.node || 'local')}</small></div></td><td>${counts}</td>
+    <td title="创建于 ${date(e.created)}">${leaseStatus(e)}</td>
+    <td><div class="row-actions"><button class="link" data-act="env" data-id="${e.id}">详情</button>${ui.data.user.role === 'viewer' ? '' : button('envMenu', 'Ellipsis', '环境操作 · ' + e.name, `data-id="${e.id}"`)}</div></td></tr>`
     })
     .join('')
   return (
-    table(rows, ['名称', '状态', '来源模板', '资源', '创建时间', '操作'], 'environment-table') + footer
+    table(rows, ['名称', '状态', '项目与归属', '资源', '租约到期', '操作'], 'environment-table') + footer
   )
 }
 
@@ -453,7 +490,17 @@ export function templates() {
  <div class="line"><h2>${esc(t.name)}</h2><code>${esc(t.id)}</code></div>
  <p class="muted">${esc(t.description)}</p>
  <ul class="specs">${specs(t.machines)}</ul>
- <button class="outline" data-act="create" data-id="${esc(t.id)}" ${ui.data.error ? 'disabled' : ''}>${icon('Plus', 16)}使用模板</button>
+ ${
+   ui.data.user.role === 'admin'
+     ? `<div class="wb-actions">
+   <button class="link" data-act="wb-edit" data-id="${esc(t.id)}">编辑</button>
+   <button class="link" data-act="wb-copy" data-id="${esc(t.id)}">复制</button>
+   <button class="link" data-act="wb-yaml" data-id="${esc(t.id)}">导出 YAML</button>
+   ${ui.data.edited_templates?.includes(t.id) ? button('wb-remove-template', 'Trash2', '删除自定义版本', `data-id="${esc(t.id)}"`) : ''}
+   </div>`
+     : ''
+ }
+   ${ui.data.user.role === 'viewer' ? '' : `<button class="outline" data-act="create" data-id="${esc(t.id)}">${icon('Plus', 16)}使用模板</button>`}
  </section>`,
     )
     .join('')}</div>`
@@ -469,9 +516,16 @@ export function mcpPage() {
   <div class="code-row"><code id="endpoint">${esc(url)}</code>${button('copy', 'Copy', '复制地址', 'data-id="endpoint"')}</div>
   <div class="line"><h3>客户端配置示例</h3>${button('copy', 'Copy', '复制配置', 'data-id="example"')}</div>
   <pre id="example">${esc(JSON.stringify(spec, null, 2))}</pre>
-  <h3>使用流程</h3>
-  <ol><li>调用 <code>env_templates</code> 选择模板。需要虚拟机时，用 <code>vm_images</code> 确认基盘已就绪，再用 <code>env_acquire</code> 申请环境。</li>
-   <li>调用 <code>env_status</code> 查看机器状态。就绪后用环境 ID 和角色名指定目标，例如 <code>env-123/server</code>。</li>
-   <li>测试结束后，保存需要的文件，再使用 <code>env_release</code> 释放环境。</li></ol>
+  ${
+    ui.data.user.role === 'viewer'
+      ? '<p class="muted">当前账号为只读账号。使用 env_list 查看项目环境，使用 env_status 查看机器状态。</p>'
+      : `<h3>使用流程</h3>
+  <ol><li>用 <code>env_templates</code> 选择模板，<code>host_resources</code> 查看可用资源。需要虚拟机时，用 <code>vm_images</code> 确认目标节点已具备基盘。</li>
+  <li>用 <code>env_acquire</code> 申请环境。传入 <code>task_id</code> 后，同一账号在同一项目中重试可以找回原环境。</li>
+   <li>使用 <code>env_wait</code> 等待就绪，调用 <code>env_status</code> 查看机器状态。就绪后用环境 ID 和角色名指定目标，例如 <code>env-123/server</code>。</li>
+   <li>用 <code>workspace_sync</code> 同步小文件。传输整个项目可在开发机运行 <code>devhubctl sync 环境ID/server . /workspace</code>。</li>
+   <li>用 <code>exec</code> 运行命令，借助 <code>window</code> 和 <code>ui</code> 操作 Windows 桌面。长任务用 <code>env_renew</code> 续租。</li>
+   <li>用 <code>artifact_collect</code> 打包结果并下载。需要保留现场时用 <code>env_stop</code> 停机，确认不再需要时用 <code>env_release</code> 释放环境。</li></ol>`
+  }
  </section>`
 }

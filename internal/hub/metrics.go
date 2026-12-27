@@ -45,8 +45,17 @@ func readHost(h *Host) cpuCount {
 			available *= 1024
 		}
 	}
-	if available > 0 && available <= h.Total {
-		h.Memory = h.Total - available
+	// 缺少 MemAvailable 或已经耗尽时，不把整机容量误报为可用。
+	h.Memory = h.Total
+	if available <= h.Total {
+		h.Memory -= available
+	}
+	if psi, err := os.ReadFile("/proc/pressure/memory"); err == nil {
+		for line := range strings.SplitSeq(string(psi), "\n") {
+			if strings.HasPrefix(line, "full avg10=") {
+				fmt.Sscanf(line, "full avg10=%f", &h.Pressure)
+			}
+		}
 	}
 	var fs syscall.Statfs_t
 	if syscall.Statfs(".", &fs) == nil {
@@ -118,4 +127,34 @@ func (d *Docker) Metrics(ctx context.Context, nodes []Instance) (Host, error) {
 		d.counters[n.ID] = counts[i]
 	}
 	return host, nil
+}
+
+// 可写层大小的查询可能触发目录遍历。仅在用户查看单台机器时向 Docker 请求。
+func (d *Docker) writableSize(ctx context.Context, id string) (uint64, error) {
+	var info struct{ SizeRw uint64 }
+	err := d.api(ctx, "GET", "/containers/"+id+"/json?size=true", nil, &info)
+	return info.SizeRw, err
+}
+
+func (h *Hub) usage(ctx context.Context, ref string) (Instance, error) {
+	m, e, err := h.resolve(ctx, ref)
+	if err != nil {
+		return Instance{}, err
+	}
+	n := h.node(m.Node)
+	if d, ok := n.Engine.(interface {
+		writableSize(context.Context, string) (uint64, error)
+	}); ok {
+		m.Disk, err = d.writableSize(ctx, m.ID)
+		if err != nil {
+			return Instance{}, err
+		}
+	}
+	h.metrics.RLock()
+	m.Sample = n.samples[m.ID]
+	m.History = n.trends[m.ID]
+	h.metrics.RUnlock()
+	a, _ := owner(m, e)
+	m.describe(a)
+	return m, nil
 }

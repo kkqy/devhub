@@ -1,0 +1,22 @@
+# 在额外的 Linux 宿主机上单独部署。仅向控制中心开放此入口。
+services:
+  node:
+    image: devhub-runtime:local
+    build:
+      context: .
+      target: runtime
+    command: ["node"]
+    restart: unless-stopped
+    stop_grace_period: 60s
+    ports:
+      - "${DEVHUB_NODE_BIND:-127.0.0.1:8081}:8080"
+    environment:
+      DEVHUB_LISTEN: 0.0.0.0:8080
+      DEVHUB_NODE_TOKEN: "${DEVHUB_NODE_TOKEN:?请设置节点专用令牌}"
+      DEVHUB_WORKER: /devhub-worker
+      DEVHUB_VM_ACCEL: "${DEVHUB_VM_ACCEL:-kvm}"
+      DEVHUB_IMAGES: /images
+      DEVHUB_VM_IMAGE: devhub-runtime:local
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./images:/images

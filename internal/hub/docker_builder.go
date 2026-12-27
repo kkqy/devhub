@@ -23,7 +23,12 @@ func (d *Docker) launch(ctx context.Context, j ImageJob, verify bool) (string, e
 	}
 	args := []string{"verify", strconv.Itoa(j.CPU), strconv.Itoa(j.Memory)}
 	mounts := []map[string]any{{"Type": "bind", "Source": filepath.Join(root, "."+j.ID), "Target": "/data"}}
-	if !verify {
+	if j.OS == "linux" {
+		args = []string{"linux-verify", strconv.Itoa(j.CPU), strconv.Itoa(j.Memory), j.Firmware}
+		if !verify {
+			args[0] = "linux-init"
+		}
+	} else if !verify {
 		args[0] = "install"
 		args = append(args, strconv.Itoa(j.Size))
 		mounts = append(mounts, map[string]any{"Type": "bind", "Source": filepath.Join(root, j.ISO), "Target": "/data/install.iso", "ReadOnly": true})
@@ -84,6 +89,9 @@ func (d *Docker) status(ctx context.Context, j ImageJob) (bool, bool, error) {
 	}
 	if (j.Stage != "installing" && j.Stage != "verifying") || info.State.Health.Status != "healthy" {
 		return true, false, nil
+	}
+	if j.OS == "linux" {
+		return true, true, nil
 	}
 	var screen bytes.Buffer
 	if err := d.Request(ctx, j.Container, "screenshot", "", nil, &screen); err != nil {

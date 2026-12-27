@@ -1,4 +1,4 @@
-# Windows 镜像中心与虚拟机
+# 虚拟机与镜像中心
 
 每套 `desktop` 环境包括 Linux 开发容器 `server` 和 Windows 桌面 `client`。管理员只需要为一个版本制作一次 Windows 基盘。此后每个任务独享差分盘、固件状态和网络。Agent 用 `vm_images` 查询已就绪的基盘，用 `env_acquire` 申请环境。
 
@@ -21,6 +21,8 @@
 | 制作一份基盘，Windows 分配 4096 MiB | 4.5 GiB |
 | 一套默认跨平台环境 | 10.5 GiB |
 | 两套默认跨平台环境 | 21 GiB |
+
+调度器按上限预留容量，默认再给宿主机保留 4096 MiB，同时运行的虚拟机最多 2 台，制作机也占一个名额。同一环境要求所有机器能放在同一节点。新申请排队时，可在「宿主机与队列」里查看原因。管理员可通过主机卡片上的「调度设置」即时调整预留内存、虚拟机上限和内存压力阈值。参见 [调度配置与告警](operations.md#容量和租约)。
 
 制作基盘会额外运行一台临时虚拟机。内存紧张时，先完成制作，再逐个启动测试环境。在「创建环境 → 环境模板」中选择「自定义配置」，可以调整每台机器的内存。还需为宿主机、Docker 和其他应用留出余量。
 
@@ -72,10 +74,45 @@ DevHub 在 KVM 下最多等待 10 分钟，在软件模拟下最多等待 30 分
 ### 账号、备份和更新
 
 - DevHub 为每个基盘生成一个随机密码，登录用户为 `DevHub`，具有该测试系统的本地管理员权限。Windows 会使用这个账号自动登录。Worker 在交互桌面内运行。用同一基盘克隆的机器继承相同的初始凭据，适用于可信团队的隔离测试。
-- 常规状态和 `vm_images` 不返回密码。后台的账号查看接口与其他管理功能共用可选的共享令牌。未设置令牌时，能访问管理接口的人也能读取测试密码。账号记录保存在 `data/devhub.db`，基盘和制作中的应答盘也含登录信息。请妥善管理备份和访问权限。
+- 常规状态和 `vm_images` 不返回密码。后台的账号查看接口仅供管理员使用。未配置任何账号或共享令牌时，能访问管理接口的人也能读取测试密码。账号记录保存在 `data/devhub.db`，基盘和制作中的应答盘也含登录信息。请妥善管理备份和访问权限。
 - 完成后，`images/windows.qcow2` 是只读父盘，`images/windows.qcow2.state/` 存放配套的 UEFI 变量和虚拟 TPM 状态。保持它们同名、在同一目录下，一起备份和迁移。每台虚拟机在自己的容器中创建副本和差分盘。安装用的辅助光盘不会附加到日常任务。
-- 上传和保存只允许使用新文件名。更新系统时制作一个新版本，修改模板的 `image` 后执行 `docker compose restart runtime`。模板配置本身不占用基盘。只要环境仍引用原基盘，即使机器已关机，后台也拒绝删除。使用中的 ISO 同样受保护。不要直接在宿主机替换被引用的文件。
+- 上传和保存只允许使用新文件名。更新系统时制作新版本，在后台修改模板的 `image` 即可切换。直接编辑 `templates/` 中的文件后需执行 `docker compose restart runtime`。同名的后台版本优先。模板配置本身不占用基盘。只要环境、快照或制作任务仍引用原基盘，后台就拒绝删除。使用中的 ISO 同样受保护。不要直接在宿主机替换被引用的文件。
 - 放弃未完成的下载会清除对应分片。删除已发布的基盘会同时清除其配套的固件状态和测试账号记录。
+
+## 从 Linux 云镜像制作基盘
+
+只需要编译和运行普通 Linux 程序时，优先选择开发容器。需要独立内核、启动过程或系统服务时，可以用以下流程。
+
+1. 自行准备一份可信的 x86-64 qcow2 云镜像，按发行方说明校验后放入中心主机的 `images/`。要求支持 cloud-init 的 NoCloud 数据源和 systemd，首次启动能读取 SATA 光盘，系统中有 `mount`、`install` 等基础工具。请选择适配当前固件的原始云镜像。流程不下载发行版，也不需要手动登录系统。
+2. 在「镜像中心 → 制作 Linux 基盘」选择原始文件、相匹配的 BIOS 或 UEFI，指定新的 `.qcow2` 文件名和版本说明。默认 2 核、2048 MiB。
+3. DevHub 转换到独立磁盘，挂载带初始化配置和 Linux Worker 的光盘。cloud-init 将 Worker 安装到 `/usr/local/bin/devhub-worker`，启用 `devhub-worker.service` 并将工作目录设为 `/workspace`。无需从外网下载 Worker。
+4. 首次启动检测到 Worker 后，DevHub 关闭虚拟机，移除光盘，再次开机验证，最后关机并发布。已用 Debian 13 的 amd64 通用云镜像验证此流程。首次引导卡住时，检查所选镜像的 NoCloud 支持、固件和初始化输出。
+
+## 另存基盘与升级
+
+在中心节点创建一台虚拟机，安装需要的软件，移除任务专用数据并完整关机。管理员可在该机器的详情选择「另存为基盘」，填写新名字和版本说明。DevHub 复制差分盘，再将修改与原基盘合并。完成后新版本可以独立使用，原环境仍使用旧版本。Windows 会保留相应的固件、TPM 状态和原基盘的账号记录。若在虚拟机内自行改过密码，管理端记录不会同步更新。
+
+升级 DevHub 只会更新新创建的容器与新制作的镜像。已有虚拟机内的 Worker 由其系统盘决定。需要新版工具时，可从新版本重新制作基盘，或用以下方法导出 Worker 并在测试副本中更新、重启和验证。检查 `worker_info` 和 `env_wait`，确认后另存新基盘。先用单独的环境测试新版本，再更新模板。正在使用的基盘不要原地替换。
+
+例如，给自动安装的 Windows 基盘更新 Worker 时，先用旧基盘申请一台临时虚拟机。按下文的[导出 Worker](#导出-worker)准备新程序，在开发机上运行以下命令。用实际的环境 ID 和角色替换 `env-abc/client`，并核对上传前后的文件摘要。
+
+```sh
+sha256sum dist/devhub-worker.exe
+dist/devhubctl upload env-abc/client dist/devhub-worker.exe 'C:\DevHub\updated.exe'
+```
+
+接着在临时虚拟机的「命令行」运行 `Get-FileHash C:\DevHub\updated.exe`。摘要相同后执行以下 PowerShell 命令，保留原文件以便回退。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+Set-Location C:\DevHub
+Rename-Item .\devhub-worker.exe previous.exe
+Rename-Item .\updated.exe devhub-worker.exe
+```
+
+完整关机再启动，确认 `worker_info` 返回新版本，验证后再关机另存。若更换后 Worker 未连接，仍可用「进入桌面」操作来宾系统，把旧文件改回原名并重新启动。只更新测试副本时，也可以直接释放该环境，原基盘不受影响。
+
+基盘制作和另存由中心节点完成。要在其他节点调度，需将基盘和配套 `.state/` 一起复制到该节点的 `images/` 目录。后台列出各节点上报的可用文件，远端文件由该节点维护。更多说明见 [多节点部署与运维](operations.md)。
 
 ## 手工导入已有基盘
 
@@ -115,7 +152,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/devhub-worker ./cmd/worke
 
 ### Linux 虚拟机
 
-将 `devhub-worker` 放到来宾的 `/usr/local/bin/`，确保具有可执行权限。在可写的工作目录启动 `/usr/local/bin/devhub-worker guest`，并配置随系统启动。Linux 来宾使用命令、文件和进程工具，不提供桌面截图和键鼠。创建 `templates/kernel.yaml` 可将下面的模板加入控制台。
+将 `devhub-worker` 放到来宾的 `/usr/local/bin/`，确保具有可执行权限。在可写的工作目录启动 `/usr/local/bin/devhub-worker guest`，并配置随系统启动。Linux 来宾的 Worker 提供命令、文件和进程工具。Web 可以通过虚拟机控制台看到来宾画面并发送键鼠。创建 `templates/kernel.yaml` 可将下面的模板加入控制台。
 
 ```yaml
 name: Linux 内核测试
@@ -132,6 +169,12 @@ machines:
 
 将基盘放在 `images/linux.qcow2`，执行 `docker compose restart runtime` 重新载入模板。仅添加模板已引用的磁盘文件时，无需重启服务。
 
+## 人工接管和录屏
+
+在虚拟机的机器详情进入控制台。Web 从 QEMU 获取画面，因此系统还在启动、Worker 尚未连接时也能检查故障。接管后其他浏览器需等本次会话结束，MCP 的鼠标、键盘、窗口、控件、分辨率和剪贴板操作也会暂时返回 `desktop_busy`。关闭窗口归还控制权，异常断开后约 60 秒自动过期。命令与进程工具仍可使用，接管前请与执行测试的 Agent 协调。
+
+支持录制的浏览器可点击「开始录屏」，最长 5 分钟。结束或关闭控制台后，浏览器会下载 WebM 文件。无人值守测试可改用 `exec.failure_shot` 或 `screenshot_save` 保留 PNG，详见 [Agent 桌面工具](agent.md#4-操作桌面并保留失败现场)。
+
 ## 联调与验收
 
 在控制台创建「跨平台联调」环境。看到「运行中」后，打开 `client` 的机器详情，确认 Worker 已连接，再查看「桌面截图」。从 Agent 执行 `exec`，目标填 `环境ID/client`，命令填 `whoami`，结果应为准备镜像时的交互用户。
@@ -139,7 +182,7 @@ machines:
 每台虚拟机运行在自己的容器中。QEMU 使用[用户态网络](https://www.qemu.org/docs/master/system/devices/net.html)，把承载容器本机的 `127.0.0.1:17671` 转入来宾。容器中的 `docker exec` 调用会经此前往 Worker。`guest` 模式可执行命令且没有独立身份验证，只适合运行在这个隔离网络内。不要在连接办公网的物理机上直接运行 `guest`。
 
 - **Windows 访问 Linux**。让 Linux 服务监听 `0.0.0.0:9000`。在 `env_status` 中查找 `环境ID/server` 的 `ip`，从 Windows 访问该 IP 的 9000 端口。若来宾 DNS 可以解析角色名，也可以直接用 `server:9000`。
-- **Linux 主动连接 Windows**。若客户端需要接收回调，在虚拟机配置中填写允许同环境访问的 TCP 端口，或给模板的 `client` 机器添加 `ports: [9001]`。让 Windows 应用监听相应端口并在来宾防火墙放行。Linux 容器即可访问 `client:9001`。QEMU 在承载容器内做同端口转发，不在宿主机发布端口。控制台显示的是承载容器的 IP。默认不转发应用端口，`17671` 专用于 Worker。
+- **Linux 主动连接 Windows**。若客户端需要接收回调，在虚拟机配置中填写允许同环境访问的 TCP 端口，或给模板的 `client` 机器添加 `ports: [9001]`。让 Windows 应用监听相应端口并在来宾防火墙放行。Linux 容器即可访问 `client:9001`。QEMU 在承载容器内做同端口转发。需要宿主机访问时另加 `publish: [9001]`，实际映射到节点本机回环地址的随机端口。控制台显示的是承载容器的 IP。默认不转发应用端口，`17671` 专用于 Worker。
 - **启动后一直未就绪**。查看承载容器的运行日志。先核对 KVM、基盘格式和固件，再检查系统是否能启动到已登录桌面，以及 Worker 的启动项、网卡驱动和来宾防火墙。`healthy` 只表示 Worker 已响应，应用自身仍需单独验证。
 
 停止或重启机器保留差分盘。重置、释放环境或移除机器会清除其差分盘。保留仍在被实例引用的基盘，不要原地替换。更新基盘时使用新文件名并编辑模板，待旧环境释放后再移除旧文件。有关差分盘的机制可查阅 [QEMU 磁盘镜像文档](https://www.qemu.org/docs/master/system/images.html)。

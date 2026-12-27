@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -29,6 +30,10 @@ func Demo(templates []Template) (*Hub, error) {
 		return nil, err
 	}
 	h.demo = true
+	if os.Getenv("DEVHUB_MAX_VMS") == "" {
+		h.node(localNode).defaults.MaxVMs = 4
+		h.node(localNode).status.MaxVMs = 4
+	}
 	envs := []Environment{
 		{ID: "env-d827cd2e", Name: "支付流程联调", Template: "desktop"},
 		{ID: "env-43d1ac8b", Name: "订单接口回归", Template: "backend"},
@@ -38,6 +43,10 @@ func Demo(templates []Template) (*Hub, error) {
 	for i := range envs {
 		envs[i].Created = now.Add(-time.Hour * time.Duration(3+i*4))
 		envs[i].Network = envs[i].ID
+		envs[i].Node = localNode
+		envs[i].Project = "demo"
+		envs[i].Owner = "admin"
+		envs[i].Pinned = true
 		envs[i].Phase = "active"
 	}
 	for i, row := range []struct {
@@ -108,7 +117,7 @@ func Demo(templates []Template) (*Hub, error) {
 	for i := 720; i > 0; i-- {
 		at := now.Add(-time.Duration(i) * 5 * time.Second)
 		c, m := d.load(at)
-		h.history = append(h.history, Point{at, &c, m})
+		h.node(localNode).status.History = append(h.node(localNode).status.History, Point{at, &c, m})
 	}
 	return h, nil
 }
@@ -124,7 +133,7 @@ func (d *demoEngine) Metrics(_ context.Context, nodes []Instance) (Host, error) 
 	for i, n := range nodes {
 		nodes[i].Sample = d.samples[n.ID]
 	}
-	return Host{Name: "dev-node-01", Version: "28.3.2", Platform: "Ubuntu 24.04 LTS", Cores: 16, KVM: true, CPU: &c, Memory: uint64(m / 100 * (32 << 30)), Total: 32 << 30, Disk: 186 << 30, Capacity: 512 << 30}, nil
+	return Host{Name: "dev-node-01", Version: "28.3.2", Platform: "Ubuntu 24.04 LTS", Cores: 16, KVM: true, CPU: &c, Memory: uint64(m / 100 * (96 << 30)), Total: 96 << 30, Disk: 186 << 30, Capacity: 512 << 30}, nil
 }
 func (d *demoEngine) List(context.Context) ([]Instance, error) {
 	d.mu.Lock()

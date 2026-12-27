@@ -54,20 +54,81 @@ for (let i = 0; i < 10; i++) {
 for (let i = 1; i <= 12; i++) keys['F' + i] = 'f' + i
 for (const c of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') keys['Key' + c] = c.toLowerCase()
 
-export function openConsole(job) {
+export async function openConsole(job, takeover = false) {
   const dialog = document.getElementById('vm-console')
-  const base = 'images/jobs/' + job.id + '/'
+  const base = takeover ? 'machines/' + job.id + '/console/' : 'images/jobs/' + job.id + '/'
+  const headers = {}
+  if (takeover) {
+    const { session } = await api(base + 'open', { method: 'POST' })
+    headers['X-DevHub-Console'] = session
+  }
   dialog.innerHTML = `<div class="dialog-top">
     <h2 id="console-title">${icon('Monitor', 19)}${esc(job.name)}</h2>
-    <div class="image-actions"><button class="outline" id="console-cad">Ctrl + Alt + Del</button>
+    <div class="image-actions"><button class="outline" id="console-record" disabled>开始录屏</button><button class="outline" id="console-cad">Ctrl + Alt + Del</button>
     ${button('', 'Maximize2', '切换全屏', 'id="console-full"')}
     ${button('', 'X', '退出桌面', 'id="console-close"')}</div>
   </div>
-  <div class="console-screen"><img tabindex="0" alt="Windows 安装桌面" draggable="false" hidden></div>
+  <div class="console-screen"><img tabindex="0" alt="虚拟机屏幕" draggable="false" hidden></div>
   <p class="muted" role="status">正在连接桌面…</p>`
   const img = dialog.querySelector('img')
   const status = dialog.querySelector('[role="status"]')
   const down = new Set()
+  const held = new Map()
+  const record = dialog.querySelector('#console-record')
+  const canvas = document.createElement('canvas')
+  const supported = globalThis.MediaRecorder?.isTypeSupported('video/webm') && canvas.captureStream
+  record.hidden = !supported
+  let recorder, recordTimer
+  const draw = () => {
+    if (!img.naturalWidth) return
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+  }
+  img.onload = () => {
+    if (recorder) draw()
+    else record.disabled = false
+  }
+  const stopRecording = () => {
+    if (recorder?.state === 'recording') recorder.stop()
+    clearTimeout(recordTimer)
+  }
+  record.onclick = () => {
+    img.focus()
+    if (recorder) return stopRecording()
+    canvas.width = img.naturalWidth
+    canvas.height = img.naturalHeight
+    const stream = canvas.captureStream(4)
+    const parts = []
+    try {
+      recorder = new MediaRecorder(stream, { mimeType: 'video/webm', videoBitsPerSecond: 2000000 })
+      recorder.ondataavailable = (event) => {
+        if (event.data.size) parts.push(event.data)
+      }
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        clearTimeout(recordTimer)
+        recorder = null
+        record.textContent = '开始录屏'
+        record.classList.remove('recording')
+        if (!parts.length) return
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(new Blob(parts, { type: 'video/webm' }))
+        a.download = 'devhub-' + job.id + '-' + Date.now() + '.webm'
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+      }
+      recorder.start(1000)
+      draw()
+      record.textContent = '停止并下载'
+      record.classList.add('recording')
+      // 每段最多五分钟，避免长时间接管时占满浏览器内存。
+      recordTimer = setTimeout(stopRecording, 300000)
+    } catch (error) {
+      stream.getTracks().forEach((t) => t.stop())
+      recorder = null
+      status.textContent = error.message
+    }
+  }
   let timer,
     current,
     sequence = Promise.resolve(),
@@ -75,7 +136,7 @@ export function openConsole(job) {
   const send = (json) => {
     // 同一时间只发出一次输入请求，保持按键和鼠标事件的顺序。
     sequence = sequence
-      .then(() => api(base + 'input', { method: 'POST', json }))
+      .then(() => api(base + 'input', { method: 'POST', json, headers }))
       .catch((e) => {
         status.textContent = e.message
       })
@@ -83,12 +144,14 @@ export function openConsole(job) {
   const release = () => {
     for (const key of down) send({ type: 'key', key, down: false })
     down.clear()
+    for (const p of held.values()) send({ ...p, down: false })
+    held.clear()
   }
   async function frame() {
     if (!img.isConnected || !dialog.open) return
     if (!document.hidden) {
       try {
-        const blob = await api(base + 'frame', { binary: true })
+        const blob = await api(base + 'frame', { binary: true, headers })
         if (!img.isConnected || !dialog.open) return
         if (current) URL.revokeObjectURL(current)
         img.src = current = URL.createObjectURL(blob)
@@ -96,7 +159,11 @@ export function openConsole(job) {
           img.hidden = false
           img.focus()
         }
-        status.textContent = '点击画面后可操作键盘和鼠标。关闭窗口后，任务会继续。'
+        status.textContent = recorder
+          ? '正在录制此窗口的画面，最长 5 分钟。关闭后自动下载。'
+          : takeover
+            ? '已经接管桌面。点击画面后可操作键鼠，关闭窗口后交还给 Agent。'
+            : '点击画面后可操作键盘和鼠标。关闭窗口后，任务会继续。'
       } catch (e) {
         status.textContent = e.message
       }
@@ -113,7 +180,7 @@ export function openConsole(job) {
     } else down.delete(key)
     send({ type: 'key', key, down: e.type === 'keydown' })
   }
-  img.onblur = release
+  img.onblur = img.onpointercancel = release
   img.oncontextmenu = (e) => e.preventDefault()
   function point(e) {
     const rect = img.getBoundingClientRect()
@@ -139,7 +206,12 @@ export function openConsole(job) {
       img.focus()
       img.setPointerCapture(e.pointerId)
     }
-    send({ ...point(e), button: ['left', 'middle', 'right'][e.button], down: e.type === 'pointerdown' })
+    const button = ['left', 'middle', 'right'][e.button]
+    if (!button) return
+    const pointer = { ...point(e), button, down: e.type === 'pointerdown' }
+    if (pointer.down) held.set(button, pointer)
+    else held.delete(button)
+    send(pointer)
   }
   img.onwheel = (e) => {
     e.preventDefault()
@@ -163,6 +235,8 @@ export function openConsole(job) {
     'close',
     () => {
       release()
+      stopRecording()
+      if (takeover) sequence.then(() => api(base + 'close', { method: 'POST', headers })).catch(() => {})
       clearTimeout(timer)
       clearTimeout(move)
       if (current) URL.revokeObjectURL(current)

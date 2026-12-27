@@ -1056,10 +1056,13 @@ th:last-child {
   width: 16%;
 }
 .environment-table th:nth-child(4) {
-  width: 20%;
+  width: 17%;
 }
 .environment-table th:nth-child(5) {
-  width: 13%;
+  width: 16%;
+}
+.environment-table td:nth-child(5) {
+  white-space: normal;
 }
 .environment-table th:last-child {
   width: 12%;
@@ -1947,8 +1950,19 @@ dialog {
   .environment-table td:nth-child(5) {
     display: none;
   }
-  .machine-table td:nth-child(4),
+  .environment-table td:nth-child(4),
+  .environment-table td:last-child {
+    grid-row: 2;
+  }
   .environment-table td:nth-child(4) {
+    grid-column: 1;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .environment-table td:last-child {
+    grid-column: 2;
+  }
+  .machine-table td:nth-child(4) {
     color: var(--muted);
     font-size: 12px;
     grid-row: 3;

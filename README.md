@@ -41,8 +41,11 @@ docker compose ps
 | [backend](templates/backend.yaml) | 开发容器 `server` 和 Redis 容器 `cache` | 服务端读写 `cache:6379` |
 | [desktop](templates/desktop.yaml) | Ubuntu 开发容器 `server` 和 Windows 虚拟机 `client` | 客户端访问任务内服务、桌面回归 |
 
-- 同任务继续使用原来的环境 ID。重启机器会保留可写层。另一个任务即使同名，也会得到新 ID 和独立资源。重复使用的是 Docker 镜像缓存。
-- 可以在 Web 创建自定义组合，或为现有环境追加机器。需要独立内核的 Linux 测试可选择 `vm` 和 `linux`。要复用配置，在 `templates/` 新建 YAML，执行 `docker compose restart runtime`。文件名是默认模板 ID，现有环境保留申请时的机器配置。
+- 同一个账号在同一项目中用相同的 `task_id` 重试申请，会拿到原环境。省略标识时每次创建独立环境，名称可以相同。Linux 容器复用 Docker 镜像缓存，每个任务独立写入。
+- 新环境默认从分配开始计时，8 小时到期停机并保留数据。可以续租、固定、整套启停。内存不足、压力升高或虚拟机名额已满时，新申请会排队，可以取消。在「宿主机与队列」查看原因。
+- 管理员可在「宿主机与队列」打开目标主机的「调度设置」，调整系统预留内存、并发虚拟机上限和内存压力阈值，也能修改所有主机的新环境默认租期。保存后立即重新检查队列，已有机器和租约不受影响。详见[容量和租约](docs/operations.md#容量和租约)。
+- 需要复现时先停止整套环境，再保存快照。可在原节点创建独立副本，也可以选择覆盖并启动原环境。快照保留容器文件、匿名数据卷和虚拟机磁盘，不保留进程内存。
+- 可以在 Web 创建自定义组合，或为现有环境追加机器。需要独立内核的 Linux 测试可选择 `vm` 和 `linux`。管理员可在「环境模板」编辑、导入、导出 YAML，保存后立即生效。也可在 `templates/` 新建 YAML 后执行 `docker compose restart runtime`。现有环境保留申请时的机器配置。
 - 开发容器默认注入 Linux Worker，工作目录为 `/workspace`，执行命令需要镜像提供 `/bin/sh`。可用 `command: ["/bin/sh", "-c", "…"]` 同时启动主程序，主程序退出会结束容器。`native: true` 保留镜像原有入口，适合 Redis 等配套服务，只提供实例操作和 Docker 日志。
 - 虚拟机默认使用 `/dev/kvm`。没有硬件加速时可在 `.env` 中设置 `DEVHUB_VM_ACCEL=tcg`，执行 `docker compose up -d` 让新配置生效。软件模拟下安装、启动和运行都会慢很多。
 
@@ -53,7 +56,7 @@ docker compose ps
 3. 确认适用的许可后开始制作。微软下载中断后，点「继续下载」恢复。DevHub 为每个基盘生成测试密码，离线安装 Windows 和 Worker，再联网启动并验证桌面。若选择了预装，或联网激活未成功，任务会暂停。进入桌面处理后点「验证并保存」。
 4. 在基盘右侧点「创建环境」，或者选「跨平台联调」模板。后续任务从基盘创建独立的差分盘。若基盘还没就绪，申请会先返回缺少的文件名，不会预先分配其他资源。
 
-自动登录凭据随测试系统保存，能访问管理接口的操作者可查看测试密码。部署、备份和联调步骤见 [Windows 镜像中心与虚拟机指南](docs/virtual-machines.md)。
+管理员可在镜像中心查看生成的账号密码。能访问基盘或控制其副本的人也可能取得自动登录凭据。请只使用测试账号。镜像中心还可以将现有 Linux 云镜像制作为带 Worker 的基盘，或将中心节点已关机的虚拟机另存为独立版本。详见 [虚拟机与镜像中心](docs/virtual-machines.md)。
 
 ## 接入 Agent
 
@@ -72,16 +75,26 @@ docker compose ps
 
 可以直接把下面的步骤交给 Agent。
 
-> 用 DevHub 的 `linux` 模板为当前任务申请一套环境，记住返回的 ID。轮询 `env_status`，等 `server` 的 Worker 就绪。在这台机器的 `/workspace` 运行测试，返回退出码和关键日志。保存所需文件后释放本次环境。如果测试需要保留现场，把环境 ID 发给我。
+> 用 DevHub 的 `linux` 模板申请一套环境，以当前任务编号作为 `task_id`，记录返回的环境 ID。用 `env_wait` 等待就绪。把项目同步到 `环境ID/server` 的 `/workspace`，执行测试并返回退出码、关键日志和产物。完成后释放本次环境。若要保留现场，停止环境并告诉我 ID 和租约到期时间。
 
-[Agent 联调指南](docs/agent.md) 包含工具参数、Windows 客户端访问 Linux 服务、上传二进制产物、读取日志和回收环境的示例。
+[Agent 联调指南](docs/agent.md) 包含命令、Windows UI 自动化、文件同步、产物收集、快照和重试的示例。开发机可选用 `devhubctl` 传项目文件。下面两种构建方式选一种即可。
+
+```sh
+go build -o dist/devhubctl ./cmd/devhubctl
+# 或用 Docker 构建当前 Linux 平台的命令行工具
+docker build --target cli --output type=local,dest=dist .
+```
+
+在项目目录执行 `dist/devhubctl diff 环境ID/server . /workspace` 预览差异，确认后改用 `sync`。默认排除 `.git`、`.env`、`.env.*`、`.tmp`、`node_modules`，不会读取 `.gitignore`。可用 `-exclude 'dist,images,data'` 排除其他内容。
 
 ## 访问和部署
 
 - `DEVHUB_BIND` 默认是 `127.0.0.1:8080`。应用只提供 HTTP。将 Nginx 或 Caddy 的独立域名根路径指向这个入口，由反代处理证书。请转发 `Authorization` 和 MCP 请求头，并根据上传文件大小及最长命令耗时设置代理的请求体限制和超时。反代若在另一个容器中，需让它能访问 DevHub 的容器网络地址或宿主机监听地址。
-- `DEVHUB_TOKEN` 为空时，同一网络上能访问该入口的客户端都拥有管理权限。填写后，`/api/*` 和 `/mcp` 共用 Bearer 令牌，Web 登录令牌保存在当前标签页的 `sessionStorage` 中。静态登录页和 `/healthz` 可匿名访问。修改 `.env` 后执行 `docker compose up -d`。
-- 持有同一令牌的 Agent 和操作者能管理全部 DevHub 环境。任务隔离用于避免并行测试互相干扰，适用于互相信任的开发团队。普通 Docker 容器共享宿主机内核，任务默认可出网。请将管理入口和有 Docker 套接字权限的运行服务放在可信范围内。参见 [Docker daemon 权限说明](https://docs.docker.com/engine/security/)。
+- 仅当 `DEVHUB_TOKEN` 和 `DEVHUB_ACCOUNTS` 都未配置有效账号时，入口允许匿名管理员。`DEVHUB_TOKEN` 是共享管理员令牌。可用 `DEVHUB_ACCOUNTS` 给每个 Agent 独立令牌和项目范围，另有项目操作员和只读角色。`/api/*` 和 `/mcp` 共用 Bearer 令牌，Web 登录令牌保存在当前标签页的 `sessionStorage` 中。静态登录页和 `/healthz` 可匿名访问。修改 `.env` 后执行 `docker compose up -d`。
+- 使用同一令牌的 Agent 会共享身份和权限。任务隔离用于避免并行测试互相干扰，适用于互相信任的开发团队。普通 Docker 容器共享宿主机内核，任务默认可出网。请将管理入口和有 Docker 套接字权限的运行服务放在可信范围内。参见 [Docker daemon 权限说明](https://docs.docker.com/engine/security/)。
 - 其他 Docker 容器只显示基础信息与资源用量。启停、删除、读日志、文件和命令操作都只针对数据库记录和 Docker 标签一致的 DevHub 机器。Web 会在重置、释放、移除机器、放弃制作任务和删除镜像文件前列出清除范围，要求确认。MCP 和 HTTP API 收到明确的清除命令后直接执行。
+
+可选的 [多节点部署与运维指南](docs/operations.md) 包含额外宿主机的 Compose 启动方式、项目账号、调度与内存预算、模板示例、升级、备份与恢复。
 
 ### 运行结构和数据
 
@@ -92,8 +105,9 @@ docker compose ps
    devhub      Web · 令牌校验 · API 与 MCP 转发
        │ Unix 套接字
        ▼
-   runtime     环境管理 · MCP 工具 · SQLite · 指标采集
-       │ Docker Engine
+   runtime     调度 · 环境管理 · MCP 工具 · SQLite · 指标采集
+       ├─ HTTP ─ 其他宿主机上的 node ─ 该节点的 Docker Engine（可选）
+       │ 本机 Docker Engine
        ├─ 任务 A 网络 ─ server 容器 · client 容器内的 QEMU/KVM
        └─ 任务 B 网络 ─ server 容器 · cache 容器
 ```
@@ -108,16 +122,18 @@ Compose 部署的两个常驻服务中，仅 `runtime` 挂载 Docker 套接字�
 | 重置环境 | 保留环境 ID，按照当前配置重建网络和全部机器，原实例 ID 和测试数据失效 |
 | 释放环境 | 删除该环境的机器、匿名卷、差分盘和专属网络，保留缓存镜像和基盘 |
 
-`data/devhub.db` 保存分配记录、操作历史、制作任务和测试账号密码。`images/` 保存安装介质、未完成的下载、制作中的磁盘、已发布的基盘及其固件状态。两个目录应一同备份，并限制读取权限。管理页面显示最近 200 条操作，约每 5 秒采集一次指标，内存中保留约 1 小时的趋势。实例 CPU 的 100% 表示使用一个核心，虚拟机指标包含 QEMU 的开销。数据磁盘显示运行服务工作目录所在文件系统的占用。
+`data/devhub.db` 保存调度设置、分配记录、操作历史、制作任务和测试账号密码。`images/` 保存安装介质、未完成的下载、制作中的磁盘、已发布的基盘及其固件状态。备份时还要考虑各节点的 Docker 镜像、机器可写层和卷，限制备份读取权限。管理页面显示最近 200 条操作，约每 5 秒采集一次指标，内存中保留约 1 小时的趋势。实例 CPU 的 100% 表示使用一个核心，虚拟机指标包含 QEMU 的开销。数据磁盘显示运行服务工作目录所在文件系统的占用。
 
 `docker compose down` 只停止并移除管理服务，不回收动态创建的测试机器。卸载前请先释放环境并结束制作任务。保留 `data/`、`images/` 目录及 Docker 资源即可在服务重启后继续管理。启动时若发现中断的操作，控制台会显示失败原因，可检查后重置或释放。
 
 ## 开发和验证
 
 ```sh
-go test -race . ./internal/hub ./internal/winimage ./cmd/worker
-go vet . ./internal/hub ./internal/winimage ./cmd/worker ./cmd/vm
+go test -race . ./internal/hub ./internal/workspace ./internal/winimage ./cmd/...
+go vet . ./internal/hub ./internal/workspace ./internal/winimage ./cmd/...
+GOOS=windows GOARCH=amd64 go vet ./cmd/worker
 docker compose config --quiet
+DEVHUB_NODE_TOKEN=check docker compose -f compose.node.yaml config --quiet
 ```
 
 真实隔离测试需要单独启动的 DevHub 和一个带 `/bin/sh`、`cat`、`socat` 的 Linux 镜像。下面的测试创建两个环境，在相同地址 `server:9000` 读回各自的任务内容，并验证文件传输、释放、暂停恢复、进程管理和重置。完成后回收本次创建的环境。
@@ -129,10 +145,29 @@ export DEVHUB_TEST_IMAGE=alpine/socat:latest
 go test -tags=integration -count=1 -v ./tests -run TestAgentIsolation
 ```
 
+要验证命令行传输、模板初始化、批量命令、租约与快照，先构建 `devhubctl`，再执行下面的测试。可设置 `DEVHUB_TEST_NODE` 指定本机 `local` 或附加节点，快照和副本会留在同一台宿主机。
+
+```sh
+DEVHUB_TEST_CLI="$PWD/dist/devhubctl" go test -tags=integration -count=1 -v ./tests -run TestWorkspaceSnapshot
+```
+
 已有可用的 Windows 基盘时，可继续执行以下测试。它会临时分配一套环境，从 Windows 读取 Linux 服务返回的任务 ID，检查主屏截图的 PNG 格式和尺寸，最后释放环境。测试不发送键鼠输入。等待 Windows 启动并连接 Worker 时，测试在 KVM 下最多等待 6 分钟，在软件模拟下最多等待 20 分钟。
 
 ```sh
 export DEVHUB_TEST_WINDOWS=windows.qcow2
 # BIOS 基盘还需设置 DEVHUB_TEST_FIRMWARE=bios
-go test -tags=integration -count=1 -timeout=30m -v ./tests -run TestWindowsDesktop
+go test -tags=integration -count=1 -timeout=30m -v ./tests -run '^TestWindowsDesktop$'
+```
+
+新基盘可加 `DEVHUB_TEST_AUTOMATION=1` 验证窗口、鼠标、UI Automation、剪贴板和失败截图。并行测试会同时申请两套环境，检查同端口服务与剪贴板隔离。先核对宿主机配额和可用内存。每台桌面默认 8192 MiB，可用 `DEVHUB_TEST_WINDOWS_MEMORY` 指定测试值。
+
+```sh
+DEVHUB_TEST_PAIR=1 go test -tags=integration -count=1 -timeout=30m -v ./tests -run '^TestTwoWindowsEnvironments$'
+```
+
+启用多节点和项目账号后，用两个同一项目的 Agent 令牌验证跨节点任务归属和 TCP 就绪检测。中心与附加节点都需要上述 Linux 测试镜像，并各有至少 256 MiB 可分配内存。
+
+```sh
+# 在当前终端设置 DEVHUB_TEST_AGENT_A 和 DEVHUB_TEST_AGENT_B
+DEVHUB_TEST_NODE=lab-b go test -tags=integration -count=1 -v ./tests -run '^TestNodeAccess$'
 ```

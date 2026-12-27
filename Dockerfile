@@ -12,6 +12,12 @@ RUN go build -trimpath -ldflags="-s -w" -o /out/devhub . && \
     go build -trimpath -ldflags="-s -w" -o /out/devhub-worker ./cmd/worker && \
     go build -trimpath -ldflags="-s -w" -o /out/devhub-vm ./cmd/vm
 
+FROM build AS cli-build
+RUN go build -trimpath -ldflags="-s -w" -o /out/devhubctl ./cmd/devhubctl
+
+FROM scratch AS cli
+COPY --from=cli-build /out/devhubctl /
+
 FROM build AS guest-build
 RUN GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/devhub-worker.exe ./cmd/worker
 

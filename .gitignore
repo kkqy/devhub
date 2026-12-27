@@ -4,6 +4,7 @@ images/*
 !images/.gitkeep
 .env
 /devhub
+/devhubctl
 /dist/
 /devhub-worker
 /devhub-vm

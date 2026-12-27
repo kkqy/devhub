@@ -19,24 +19,43 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
+
+	"devhub/internal/workspace"
 )
 
 const port = ":17671"
 
 type input struct {
-	Command  string
-	Dir      string
-	Timeout  int `json:"timeout_seconds"`
-	ID       string
-	Offset   int64
-	Path     string
-	Contains string
-	Address  string
-	Action   string
-	X, Y     int
-	Text     string
-	Keys     []string
+	FailureShot   string `json:"failure_shot"`
+	ToX           int    `json:"to_x"`
+	ToY           int    `json:"to_y"`
+	Delta         int
+	Button        string
+	Handle        int64
+	Width, Height int
+	Title, Name   string
+	AutomationID  string `json:"automation_id"`
+	ControlType   string `json:"control_type"`
+	Base64        string
+	Executable    bool
+	Manifest      []workspace.Entry
+	Files         []workspace.Change
+	Paths         []string
+	Output        string
+	Destination   string
+	Limit         int
+	Command       string
+	Dir           string
+	Timeout       int `json:"timeout_seconds"`
+	ID            string
+	Offset        int64
+	Path          string
+	Contains      string
+	Address       string
+	Action        string
+	X, Y          int
+	Text          string
+	Keys          []string
 }
 
 type job struct {
@@ -148,6 +167,21 @@ func (w *worker) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 				panic(http.ErrAbortHandler)
 			}
 		}
+	case "sync":
+		var report workspace.Report
+		report, err = workspace.Apply(r.URL.Query().Get("path"), r.Body, nil)
+		if err == nil {
+			_ = json.NewEncoder(rw).Encode(report)
+		}
+	case "collect":
+		var in input
+		if err = json.NewDecoder(r.Body).Decode(&in); err == nil {
+			out := &zipResponse{ResponseWriter: rw}
+			err = workspace.Collect(out, in.Path, in.Paths, "")
+			if err != nil && out.started {
+				panic(http.ErrAbortHandler)
+			}
+		}
 	case "screenshot":
 		var png []byte
 		png, err = screen()
@@ -184,15 +218,8 @@ func readChunk(path string, offset int64) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 下一页从完整的 UTF-8 字符开始，避免中文恰好跨页时变成替换字符。
 	if len(b) == chunk {
-		i := len(b) - 1
-		for i > len(b)-utf8.UTFMax && !utf8.RuneStart(b[i]) {
-			i--
-		}
-		if !utf8.FullRune(b[i:]) {
-			b = b[:i]
-		}
+		b = completeText(b)
 	}
 	return map[string]any{"text": string(b), "offset": offset, "next_offset": offset + int64(len(b))}, nil
 }
@@ -205,7 +232,9 @@ func (w *worker) invoke(ctx context.Context, op string, in input) (any, error) {
 		defer cancel()
 		cmd := command(ctx, in.Command)
 		cmd.Dir = in.Dir
-		b, err := cmd.CombinedOutput()
+		var output commandOutput
+		cmd.Stdout, cmd.Stderr = &output, &output
+		err := cmd.Run()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -213,7 +242,19 @@ func (w *worker) invoke(ctx context.Context, op string, in input) (any, error) {
 		if err != nil && !errors.As(err, &exited) {
 			return nil, err
 		}
-		return map[string]any{"exit_code": cmd.ProcessState.ExitCode(), "output": string(b)}, nil
+		text := output.data.Bytes()
+		if output.truncated {
+			text = completeText(text)
+		}
+		result := map[string]any{"exit_code": cmd.ProcessState.ExitCode(), "output": string(text), "truncated": output.truncated}
+		if cmd.ProcessState.ExitCode() != 0 && in.FailureShot != "" {
+			if err := saveScreen(in.FailureShot); err != nil {
+				result["screenshot_error"] = err.Error()
+			} else {
+				result["failure_shot"] = in.FailureShot
+			}
+		}
+		return result, nil
 	case "process_start":
 		if err := os.MkdirAll(".tmp", 0755); err != nil {
 			return nil, err
@@ -270,26 +311,28 @@ func (w *worker) invoke(ctx context.Context, op string, in input) (any, error) {
 			result["exit_code"] = code
 		}
 		return result, nil
+	case "capture":
+		if err := saveScreen(in.Path); err != nil {
+			return nil, err
+		}
+		return map[string]string{"path": in.Path}, nil
+	case "version":
+		features := []string{"sync", "artifacts", "files", "process"}
+		if platform == "windows" {
+			features = append(features, "window", "ui", "clipboard", "display", "screenshot", "mouse", "keyboard")
+		}
+		return map[string]any{"version": version, "platform": platform, "features": features}, nil
+	case "file_upload", "file_list", "file_mkdir", "file_move", "file_delete", "workspace_sync", "workspace_diff", "artifact_collect", "file_download":
+		return fileOperation(op, in)
 	case "file_read":
 		return readChunk(in.Path, in.Offset)
 	case "log_wait":
 		wait, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		tick := time.Tick(250 * time.Millisecond)
-		for {
-			data, err := os.ReadFile(in.Path)
-			if err == nil && strings.Contains(string(data), in.Contains) {
-				return map[string]bool{"matched": true}, nil
-			}
-			if err != nil && !os.IsNotExist(err) {
-				return nil, err
-			}
-			select {
-			case <-wait.Done():
-				return nil, errors.New("等待日志超时")
-			case <-tick:
-			}
+		if err := waitLog(wait, in.Path, in.Contains); err != nil {
+			return nil, err
 		}
+		return map[string]bool{"matched": true}, nil
 	case "network_check":
 		conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", in.Address)
 		if err != nil {
@@ -297,6 +340,10 @@ func (w *worker) invoke(ctx context.Context, op string, in input) (any, error) {
 		}
 		defer conn.Close()
 		return map[string]any{"remote": conn.RemoteAddr().String(), "connected": true}, nil
+	case "window", "display", "clipboard", "ui":
+		run, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return automate(run, op, in)
 	case "keyboard", "mouse", "type_text":
 		if err := desktop(op, in); err != nil {
 			return nil, err

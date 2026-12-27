@@ -34,7 +34,9 @@ func (h *Hub) imageList() ImageList {
 
 func (h *Hub) imageRoutes(mux *http.ServeMux) {
 	l := h.images
-	mux.HandleFunc("GET /api/images", func(w http.ResponseWriter, r *http.Request) { send(w, h.imageList(), nil) })
+	mux.HandleFunc("GET /api/images", func(w http.ResponseWriter, r *http.Request) {
+		send(w, visibleImages(actor(r.Context()), h.imageList()), nil)
+	})
 	if l == nil {
 		mux.HandleFunc("/api/images/", func(w http.ResponseWriter, r *http.Request) {
 			send(w, nil, errors.New("演示模式无法操作真实镜像"))
@@ -51,6 +53,15 @@ func (h *Hub) imageRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("DELETE /api/images/files/{name}", func(w http.ResponseWriter, r *http.Request) {
 		send(w, struct{}{}, l.removeFile(r.PathValue("name")))
+	})
+	mux.HandleFunc("POST /api/images/export", func(w http.ResponseWriter, r *http.Request) {
+		var in exportRequest
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			send(w, nil, err)
+			return
+		}
+		j, err := l.export(r.Context(), in)
+		send(w, j, err)
 	})
 	for _, op := range []string{"download", "build"} {
 		mux.HandleFunc("POST /api/images/"+op, func(w http.ResponseWriter, r *http.Request) {

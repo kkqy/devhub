@@ -29,6 +29,10 @@ type imageRuntime interface {
 }
 
 type BuildRequest struct {
+	OS       string `json:"os,omitempty"`
+	Firmware string `json:"firmware,omitempty"`
+	Version  string `json:"version,omitempty"`
+	Parent   string `json:"parent,omitempty"`
 	Name     string `json:"name"`
 	ISO      string `json:"iso"`
 	Source   string `json:"source,omitempty"`
@@ -54,6 +58,8 @@ type ImageJob struct {
 }
 
 type ImageFile struct {
+	Version  string    `json:"version,omitempty"`
+	Parent   string    `json:"parent,omitempty"`
 	Name     string    `json:"name"`
 	Size     int64     `json:"size"`
 	Modified time.Time `json:"modified"`
@@ -102,7 +108,7 @@ func (h *Hub) openImages(dir, worker string, runner imageRuntime) error {
  UPDATE image_jobs SET body=json_set(body,'$.stage','paused','$.problem','运行服务已重启，可以继续下载')
  WHERE json_extract(body,'$.stage')='downloading';
  UPDATE image_jobs SET body=json_set(body,'$.stage','failed','$.problem','制作准备被中断，请查看任务后重新制作')
- WHERE json_extract(body,'$.stage') IN ('preparing','booting','publishing');`)
+ WHERE json_extract(body,'$.stage') IN ('preparing','booting','publishing','exporting');`)
 	if err != nil {
 		return err
 	}
@@ -139,6 +145,20 @@ func (h *Hub) resolveDisk(s *Spec) error {
 		if err != nil || !info.Mode().IsRegular() {
 			return fmt.Errorf("未找到基盘 %s，请先在镜像中心制作或导入基盘，再重新申请环境", s.Image)
 		}
+		var system, firmware string
+		err = h.db.QueryRow(`SELECT coalesce(json_extract(body,'$.os'),''),coalesce(json_extract(body,'$.firmware'),'') FROM image_jobs WHERE json_extract(body,'$.name')=? AND json_extract(body,'$.stage')='ready'`, s.Image).Scan(&system, &firmware)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if system != "" && system != s.OS {
+			return fmt.Errorf("基盘 %s 需要选择 %s", s.Image, system)
+		}
+		if firmware != "" {
+			s.Firmware = cmp.Or(s.Firmware, firmware)
+			if s.Firmware != firmware {
+				return fmt.Errorf("基盘 %s 需要 %s 固件", s.Image, firmware)
+			}
+		}
 		if state, err := os.Stat(path + ".state"); err == nil && state.IsDir() {
 			s.Firmware = cmp.Or(s.Firmware, "uefi")
 			if s.Firmware != "uefi" || s.OS != "windows" {
@@ -162,9 +182,26 @@ func (l *imageLibrary) list() (ImageList, error) {
 	}
 	refs := map[string][]string{}
 	for _, e := range envs {
+		if e.Node != "" && e.Node != localNode && e.Phase != "queued" {
+			continue
+		}
 		for _, m := range e.Machines {
 			if m.Kind == "vm" {
 				refs[m.Image] = append(refs[m.Image], e.Name+" · "+m.Role)
+			}
+		}
+	}
+	saved, err := readRows[Snapshot](l.h.db, "SELECT body FROM snapshots")
+	if err != nil {
+		return view, err
+	}
+	for _, s := range saved {
+		if s.Node != localNode {
+			continue
+		}
+		for _, spec := range s.Machines {
+			if spec.Kind == "vm" {
+				refs[spec.Image] = append(refs[spec.Image], "快照 · "+s.Name)
 			}
 		}
 	}
@@ -172,11 +209,11 @@ func (l *imageLibrary) list() (ImageList, error) {
 	if err != nil {
 		return view, err
 	}
-	owners := map[string]string{}
+	owners := map[string]ImageJob{}
 	l.mu.Lock()
 	for _, j := range jobs {
 		if j.Stage == "ready" {
-			owners[j.Name] = j.ID
+			owners[j.Name] = j
 			continue
 		}
 		if p := l.active[j.ID]; p != nil {
@@ -189,7 +226,8 @@ func (l *imageLibrary) list() (ImageList, error) {
 				}
 			}
 		}
-		refs[j.ISO] = append(refs[j.ISO], cmp.Or(j.Name, "微软下载"))
+		source := cmp.Or(j.Parent, j.ISO)
+		refs[source] = append(refs[source], cmp.Or(j.Name, "微软下载"))
 		if j.Stage == "publishing" {
 			refs[j.Name] = append(refs[j.Name], "正在保存基盘")
 		}
@@ -205,9 +243,11 @@ func (l *imageLibrary) list() (ImageList, error) {
 		if err != nil {
 			continue
 		}
-		item := ImageFile{Name: name, Size: info.Size(), Modified: info.ModTime(), Refs: refs[name], Job: owners[name]}
+		item := ImageFile{Name: name, Size: info.Size(), Modified: info.ModTime(), Refs: refs[name], Job: owners[name].ID}
 		if item.Job != "" {
-			item.OS, item.Firmware = "windows", "uefi"
+			j := owners[name]
+			item.OS, item.Firmware = cmp.Or(j.OS, "windows"), cmp.Or(j.Firmware, "uefi")
+			item.Version, item.Parent = j.Version, j.Parent
 		}
 		if isoName(name) {
 			view.Media = append(view.Media, item)
@@ -304,6 +344,13 @@ func (l *imageLibrary) password(id string) (string, error) {
 
 func (l *imageLibrary) create(in BuildRequest, downloadOnly bool) (ImageJob, error) {
 	var j ImageJob
+	if in.OS != "" && in.OS != "linux" && in.OS != "windows" {
+		return j, errors.New("不支持的基盘操作系统")
+	}
+	if in.OS == "linux" && !downloadOnly {
+		return l.createLinux(in)
+	}
+	in.OS, in.Firmware, in.Parent = "windows", "uefi", ""
 	if in.Activate && (in.Source == "" || downloadOnly) {
 		return j, errors.New("仅制作微软官方评估版基盘时可选择联网激活")
 	}
@@ -333,6 +380,9 @@ func (l *imageLibrary) create(in BuildRequest, downloadOnly bool) (ImageJob, err
 		in.CPU, in.Memory, in.Size, in.Index = cmp.Or(in.CPU, 4), cmp.Or(in.Memory, 8192), cmp.Or(in.Size, 96), cmp.Or(in.Index, 1)
 		if in.Index < 1 || in.CPU < 2 || in.Memory < 4096 || in.Size < 64 {
 			return j, errors.New("请使用有效的版本索引，至少分配 2 核、4096 MiB 内存和 64 GiB 磁盘")
+		}
+		if err := checkLimits(in.CPU, in.Memory); err != nil {
+			return j, err
 		}
 		if in.Language != "zh-CN" && in.Language != "en-US" {
 			return j, errors.New("请选择与安装介质一致的语言")
@@ -366,10 +416,17 @@ func (l *imageLibrary) create(in BuildRequest, downloadOnly bool) (ImageJob, err
 		return j, errors.New("该版本已经下载，可以直接制作镜像")
 	}
 	j = ImageJob{BuildRequest: in, ID: "build-" + strings.ToLower(rand.Text()[:12]), Created: time.Now(), Stage: stage}
+	if j.Stage == "preparing" {
+		if err := l.admit(l.ctx, &j); err != nil {
+			return j, err
+		}
+	}
 	body, _ := json.Marshal(j)
 	if _, err := l.h.db.Exec("INSERT INTO image_jobs VALUES (?,?,?)", j.ID, string(body), password); err != nil {
 		return j, err
 	}
-	l.launchJob(j)
+	if j.Stage != "waiting" {
+		l.launchJob(j)
+	}
 	return j, nil
 }

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -171,7 +172,12 @@ func (d *Docker) RemoveNetwork(ctx context.Context, id, env string) error {
 }
 
 func (d *Docker) ensureImage(ctx context.Context, image string) error {
-	err := d.api(ctx, "GET", "/images/"+url.PathEscape(image)+"/json", nil, nil)
+	var meta struct{ RepoTags []string }
+	err := d.api(ctx, "GET", "/images/"+url.PathEscape(image)+"/json", nil, &meta)
+	// 快照层包含原任务数据。只有通过快照权限检查的恢复流程可以引用它。
+	if err == nil && slices.ContainsFunc(meta.RepoTags, func(tag string) bool { return strings.HasPrefix(tag, "devhub-snapshot:") }) {
+		return errors.New("请通过环境快照创建副本，不能直接使用快照镜像")
+	}
 	if !notFound(err) {
 		return err
 	}
@@ -225,6 +231,10 @@ func (d *Docker) imageSource(ctx context.Context, file string) (string, error) {
 }
 
 func (d *Docker) Create(ctx context.Context, env string, s Spec) (string, error) {
+	return d.createFrom(ctx, env, s, "")
+}
+
+func (d *Docker) createFrom(ctx context.Context, env string, s Spec, saved string) (string, error) {
 	network := "devhub-" + env
 	host := map[string]any{"NetworkMode": network, "NanoCpus": int64(s.CPU) * 1e9, "Memory": int64(s.Memory) << 20}
 	cfg := map[string]any{
@@ -232,12 +242,22 @@ func (d *Docker) Create(ctx context.Context, env string, s Spec) (string, error)
 		"Labels":           map[string]string{envLabel: env, kindLabel: s.Kind, roleLabel: s.Role},
 		"NetworkingConfig": map[string]any{"EndpointsConfig": map[string]any{network: map[string]any{"Aliases": []string{s.Role}}}},
 	}
+	if len(s.Publish) > 0 {
+		exposed := map[string]struct{}{}
+		bindings := map[string][]map[string]string{}
+		for _, port := range s.Publish {
+			key := strconv.Itoa(port) + "/tcp"
+			exposed[key] = struct{}{}
+			bindings[key] = []map[string]string{{"HostIp": "127.0.0.1", "HostPort": ""}}
+		}
+		cfg["ExposedPorts"], host["PortBindings"] = exposed, bindings
+	}
 	if s.Kind == "vm" {
 		source, err := d.imageSource(ctx, s.Image)
 		if err != nil {
 			return "", err
 		}
-		cfg["Image"] = d.vm
+		cfg["Image"] = cmp.Or(saved, d.vm)
 		cfg["Entrypoint"] = []string{"/devhub-vm"}
 		args := []string{strconv.Itoa(s.CPU), strconv.Itoa(s.Memory), s.Firmware}
 		for _, port := range s.Ports {
@@ -255,7 +275,16 @@ func (d *Docker) Create(ctx context.Context, env string, s Spec) (string, error)
 		host["Memory"] = int64(s.Memory+512) << 20
 		vmDevice(host, cfg)
 	} else {
-		if err := d.ensureImage(ctx, s.Image); err != nil {
+		if len(s.Env) > 0 {
+			vars := make([]string, 0, len(s.Env))
+			for _, k := range slices.Sorted(maps.Keys(s.Env)) {
+				vars = append(vars, k+"="+s.Env[k])
+			}
+			cfg["Env"] = vars
+		}
+		if saved != "" {
+			cfg["Image"] = saved
+		} else if err := d.ensureImage(ctx, s.Image); err != nil {
 			return "", err
 		}
 		if !s.Native {
@@ -284,7 +313,7 @@ func (d *Docker) Create(ctx context.Context, env string, s Spec) (string, error)
 	if err := d.api(ctx, "POST", "/containers/create?name="+network+"-"+s.Role, cfg, &response); err != nil {
 		return "", err
 	}
-	if s.Kind == "container" && !s.Native {
+	if saved == "" && s.Kind == "container" && !s.Native {
 		worker, err := os.ReadFile(d.worker)
 		if err != nil {
 			return response.ID, fmt.Errorf("读取 Linux Worker 失败，%w", err)
@@ -324,8 +353,13 @@ func (d *Docker) Logs(ctx context.Context, id string, tail int) (string, error) 
 	}
 	defer r.Close()
 	var result strings.Builder
+	// Docker 按行取日志，单行长度仍可能远超前端一次能显示的范围。
+	const limit = 1 << 20
 	if c.Config.Tty {
-		_, err = io.Copy(&result, r)
+		_, err = io.Copy(&result, io.LimitReader(r, limit+1))
+		if result.Len() > limit {
+			return result.String()[:limit] + "\n… 日志过长，仅显示前 1 MiB", err
+		}
 		return result.String(), err
 	}
 	// 非终端日志以八字节帧头区分标准输出和错误流。
@@ -338,18 +372,32 @@ func (d *Docker) Logs(ctx context.Context, id string, tail int) (string, error) 
 		if err != nil {
 			return "", err
 		}
-		if _, err := io.CopyN(&result, r, int64(binary.BigEndian.Uint32(head[4:]))); err != nil {
+		size := int64(binary.BigEndian.Uint32(head[4:]))
+		free := int64(limit - result.Len())
+		if _, err := io.CopyN(&result, r, min(size, free)); err != nil {
 			return "", err
+		}
+		if size > free {
+			return result.String() + "\n… 日志过长，仅显示前 1 MiB", nil
 		}
 	}
 }
 
 func (d *Docker) Request(ctx context.Context, id, op, path string, input io.Reader, out io.Writer) error {
 	// 透传二进制流，容器和虚拟机都不需要对外发布 Worker 端口。
-	cmd := exec.CommandContext(ctx, "docker", "--host", "unix://"+d.socket, "exec", "-i", id, "/devhub-worker", "call", op, path)
+	args := []string{"--host", "unix://" + d.socket, "exec", "-i", id}
+	if op == "console_input" || op == "console_frame" {
+		args = append(args, "/devhub-vm", op)
+	} else {
+		args = append(args, "/devhub-worker", "call", op, path)
+	}
+	cmd := exec.CommandContext(ctx, "docker", args...)
 	var stderr bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, out, &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errors.New(cmp.Or(strings.TrimSpace(stderr.String()), err.Error()))
 	}
 	return nil

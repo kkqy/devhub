@@ -12,6 +12,7 @@ services:
     environment:
       DEVHUB_LISTEN: 0.0.0.0:8080
       DEVHUB_TOKEN: "${DEVHUB_TOKEN:-}"
+      DEVHUB_ACCOUNTS: "${DEVHUB_ACCOUNTS:-}"
       DEVHUB_RUNTIME_SOCKET: /run/devhub/runtime.sock
     volumes:
       - control:/run/devhub:ro
@@ -28,6 +29,11 @@ services:
       DEVHUB_WORKER: /devhub-worker
       DEVHUB_WINDOWS_WORKER: /devhub-worker.exe
       DEVHUB_VM_ACCEL: "${DEVHUB_VM_ACCEL:-kvm}"
+      DEVHUB_RESERVE_MIB: "${DEVHUB_RESERVE_MIB:-4096}"
+      DEVHUB_MAX_VMS: "${DEVHUB_MAX_VMS:-2}"
+      DEVHUB_PRESSURE_PERCENT: "${DEVHUB_PRESSURE_PERCENT:-1}"
+      DEVHUB_LEASE_MINUTES: "${DEVHUB_LEASE_MINUTES:-480}"
+      DEVHUB_NODES: "${DEVHUB_NODES:-}"
       DEVHUB_DATA: /data
       DEVHUB_TEMPLATES: /templates
       DEVHUB_IMAGES: /images

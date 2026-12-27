@@ -5,6 +5,8 @@ import { openConsole } from './console.js'
 
 const $ = (id) => document.getElementById(id)
 const stages = {
+  waiting: '等待资源',
+  exporting: '正在合并磁盘',
   downloading: '正在下载',
   paused: '下载已暂停',
   preparing: '准备安装介质',
@@ -24,17 +26,25 @@ function jobCard(j) {
   const progress = j.total > 0 ? Math.floor((100 * (j.received || 0)) / j.total) : null
   const action = (op, label, glyph, cls = 'outline') =>
     `<button class="${cls}" data-act="imgJob" data-id="${j.id}" data-op="${op}">${icon(glyph, 16)}${label}</button>`
-  const detail = {
-    installing: '安装期间会自动重启。首次登录并启动 Worker 后，虚拟机会联网启动。',
-    review: j.problem ? '' : '已恢复网络。可进入桌面预装软件，保存文件并关闭应用后，点「验证并保存」。',
-    verifying: j.activate
-      ? '已恢复网络，正在验证桌面并等待 Windows 确认评估版激活状态。'
-      : '已移除安装介质并恢复网络，正在检查自动登录和桌面截图。',
-  }[j.stage]
+  const linux = j.os === 'linux'
+  const detail = linux
+    ? {
+        installing: '正在初始化 Linux 云镜像并安装 Worker。',
+        verifying: '已移除初始化光盘，正在验证系统盘启动和 Worker 通信。',
+      }[j.stage]
+    : {
+        installing: '安装期间会自动重启。首次登录并启动 Worker 后，虚拟机会联网启动。',
+        review: j.problem
+          ? ''
+          : '已恢复网络。可进入桌面预装软件，保存文件并关闭应用后，点「验证并保存」。',
+        verifying: j.activate
+          ? '已恢复网络，正在验证桌面并等待 Windows 确认评估版激活状态。'
+          : '已移除安装介质并恢复网络，正在检查自动登录和桌面截图。',
+      }[j.stage]
   return `<article class="panel image-job">
    <div class="image-job-body">
-     <div class="image-title">${tag(stages[j.stage], state)}<strong>${esc(j.name || j.iso)}</strong></div>
-     ${j.name ? `<small>${esc(j.iso)} · ${j.cpu} 核 · ${j.memory} MiB · ${j.size} GiB</small>` : ''}
+     <div class="image-title">${tag(linux && j.stage === 'installing' ? '正在安装 Linux Worker' : linux && j.stage === 'verifying' ? '正在验证 Linux' : stages[j.stage] || j.stage, state)}<strong>${esc(j.name || j.iso)}</strong></div>
+     ${j.name ? `<small>${esc(j.parent || j.iso)}${j.cpu ? ' · ' + j.cpu + ' 核 · ' + j.memory + ' MiB' : ''}${j.size ? ' · ' + j.size + ' GiB' : ''}${j.version ? ' · ' + esc(j.version) : ''}</small>` : ''}
      ${
        j.stage === 'paused' && progress == null
          ? `<small>已下载 ${bytes(j.received || 0)}</small>`
@@ -51,20 +61,30 @@ function jobCard(j) {
     ${j.stage === 'paused' ? action('resume', '继续下载', 'Play', 'primary') : ''}
     ${['installing', 'review', 'verifying'].includes(j.stage) ? action('console', '进入桌面', 'Monitor') : ''}
     ${j.stage === 'review' ? action('save', '验证并保存', 'Check', 'primary') : ''}
-    ${j.name && !downloading ? button('imgAccount', 'KeyRound', '查看测试账号', `data-id="${j.id}"`) : ''}
-    ${j.stage !== 'publishing' ? button('imgDiscard', 'Trash2', '放弃任务', `data-id="${j.id}"`) : ''}
+    ${j.name && !linux && !downloading && !j.parent ? button('imgAccount', 'KeyRound', '查看测试账号', `data-id="${j.id}"`) : ''}
+    ${!['publishing', 'exporting'].includes(j.stage) ? button('imgDiscard', 'Trash2', '放弃任务', `data-id="${j.id}"`) : ''}
    </div>
   </article>`
 }
 
-function files(items, disk) {
+function files(items, disk, node = ui.data.nodes[0]) {
+  const admin = ui.data.user.role === 'admin' && node.name === 'local'
+  const viewer = ui.data.user.role === 'viewer'
   if (!items.length) {
+    if (node.name !== 'local')
+      return empty(
+        'HardDrive',
+        node.error ? '宿主机离线' : '还没有虚拟机基盘',
+        '在这台宿主机的 images 目录放入可用的基盘。',
+      )
     return disk
       ? empty(
           'HardDrive',
           '还没有虚拟机基盘',
           '制作一次后，每个任务都能用独立的差分盘启动。',
-          `<button class="link" data-act="imgBuild" ${ui.data.error ? 'disabled' : ''}>制作 Windows 基盘${icon('ArrowRight', 15)}</button>`,
+          !admin
+            ? ''
+            : `<button class="link" data-act="imgBuild" ${node.error ? 'disabled' : ''}>制作 Windows 基盘${icon('ArrowRight', 15)}</button>`,
         )
       : empty(
           'FolderOpen',
@@ -73,19 +93,19 @@ function files(items, disk) {
         )
   }
   return (
-    `<div class="image-row image-head" aria-hidden="true"><span>文件名</span><span>文件大小</span><span>使用情况</span><span>修改时间</span><span>操作</span></div>` +
+    `<div class="image-row image-head" aria-hidden="true"><span>文件名</span><span>文件大小</span><span>${admin ? '使用情况' : '系统'}</span><span>修改时间</span><span>操作</span></div>` +
     items
       .map((f) => {
         const refs = f.refs || []
         return `<div class="image-row">
-        <div class="image-name"><span class="resource-icon ${disk ? 'vm' : ''}">${icon(disk ? 'HardDrive' : 'FileBox', 18)}</span><strong>${esc(f.name)}</strong></div>
+        <div class="image-name"><span class="resource-icon ${disk ? 'vm' : ''}">${icon(disk ? 'HardDrive' : 'FileBox', 18)}</span><div><strong>${esc(f.name)}</strong>${f.version || f.parent ? `<small>${[f.version, f.parent && '来自 ' + f.parent].filter(Boolean).map(esc).join(' · ')}</small>` : ''}</div></div>
         <span>${bytes(f.size)}</span>
-        <span title="${esc(refs.join('，'))}">${refs.length ? tag(`${refs.length} ${disk ? '台机器' : '个任务'}使用中`, 'running') : tag('空闲', 'stopped')}</span>
+        <span title="${esc(refs.join('，'))}">${!admin ? esc(f.os || '未标注') : refs.length ? tag(`${refs.length} 项引用`, 'running') : tag('空闲', 'stopped')}</span>
         <span class="muted">${date(f.modified)}</span>
         <div class="image-actions">
-         <button class="link" data-act="${disk ? 'imgCreate' : 'imgBuild'}" data-id="${esc(f.name)}" ${ui.data.error ? 'disabled' : ''}>${disk ? '创建环境' : '制作基盘'}</button>
-         ${f.job ? button('imgAccount', 'KeyRound', '查看测试账号', `data-id="${f.job}"`) : ''}
-         ${button('imgDelete', 'Trash2', refs.length ? '使用中的文件无法删除，' + refs.join('，') : '删除文件', `data-id="${esc(f.name)}" ${refs.length ? 'disabled' : ''}`)}
+         ${viewer ? '' : `<button class="link" data-act="${disk ? 'imgCreate' : 'imgBuild'}" data-id="${esc(f.name)}" data-node="${esc(node.name)}" ${node.error ? 'disabled' : ''}>${disk ? '创建环境' : '制作基盘'}</button>`}
+         ${f.job && f.os !== 'linux' ? button('imgAccount', 'KeyRound', '查看测试账号', `data-id="${f.job}"`) : ''}
+         ${!admin ? '' : button('imgDelete', 'Trash2', refs.length ? '使用中的文件无法删除，' + refs.join('，') : '删除文件', `data-id="${esc(f.name)}" ${refs.length ? 'disabled' : ''}`)}
         </div>
       </div>`
       })
@@ -95,22 +115,39 @@ function files(items, disk) {
 
 export function imagePage() {
   const store = ui.data.images
-  if (store.error) return empty('CircleAlert', '无法读取镜像目录', store.error)
+  const admin = ui.data.user.role === 'admin'
+  const local = ui.data.nodes[0]
+  if (store.error && ui.data.nodes.length === 1)
+    return empty('CircleAlert', '无法读取镜像目录', store.error)
   const note = ui.data.demo
     ? '演示模式仅供预览，无法写入镜像文件。'
     : store.accel === 'tcg'
       ? '正在使用软件模拟，安装和启动 Windows 可能需要较长时间。'
-      : !ui.data.error && !ui.data.host.kvm
+      : !local.error && !ui.data.host.kvm
         ? '未检测到 KVM。制作前请在宿主机启用 KVM，或将 DEVHUB_VM_ACCEL 设为 tcg 后重启运行服务。'
         : ''
   return `<div class="image-library">
     ${note ? `<div class="image-note">${icon('Info', 17)}<span>${note}</span></div>` : ''}
+    ${store.error ? `<div class="image-note">${esc(store.error)}</div>` : ''}
     ${store.jobs.map(jobCard).join('')}
     <section class="panel image-list">
-      <div class="image-bar"><h2>虚拟机基盘 <small>${store.disks.length}</small></h2><span class="muted">每台虚拟机单独保存更改</span></div>
+      <div class="image-bar"><h2>虚拟机基盘${ui.data.nodes.length > 1 ? ' · local' : ''} <small>${store.disks.length}</small></h2>${admin ? `<button class="outline" data-act="wb-linux" ${local.error || store.error ? 'disabled' : ''}>${icon('Terminal', 16)}制作 Linux 基盘</button>` : '<small>每台虚拟机单独保存更改</small>'}</div>
       ${files(store.disks, true)}
     </section>
-    <section class="panel image-list">
+    ${ui.data.nodes
+      .slice(1)
+      .map(
+        (n) => `<section class="panel image-list">
+      <div class="image-bar"><h2>虚拟机基盘 · ${esc(n.name)} <small>${n.disks?.length || 0}</small></h2>
+      <small>${n.error ? '离线 · 上次采样' : '在节点上维护'}</small></div>
+      ${files(n.disks || [], true, n)}
+    </section>`,
+      )
+      .join('')}
+    ${
+      !admin
+        ? ''
+        : `<section class="panel image-list">
       <div class="image-bar"><h2>安装介质 <small>${store.media.length}</small></h2>
         <div class="image-actions">
           <button class="outline" data-act="imgDownload">${icon('Cloud', 17)}微软下载</button>
@@ -118,7 +155,8 @@ export function imagePage() {
         </div>
       </div>
       ${files(store.media, false)}
-    </section>
+    </section>`
+    }
   </div>`
 }
 
@@ -183,6 +221,7 @@ function buildForm(iso, name = 'windows.qcow2') {
     <label>版本索引<input type="number" name="index" value="1" min="1" required></label>
    </fieldset>
    <label>基盘文件名<input name="name" required value="${esc(name)}" pattern="[a-zA-Z0-9][a-zA-Z0-9._\\-]*\\.qcow2" title="以字母或数字开头，使用字母、数字、点、下划线或连字符，以 .qcow2 结尾"></label>
+   <label>版本说明<input name="version" placeholder="例如 Windows 11 测试桌面 v1"></label>
    <div class="pair image-size">
     <label>CPU 核心数<input type="number" min="2" name="cpu" value="4" required></label>
     <label>内存 (MiB)<input type="number" min="4096" name="memory" value="8192" required></label>
@@ -220,7 +259,7 @@ export async function imageAction(action, trigger) {
         'image-upload',
       )
     case 'imgCreate':
-      return createForm(null, null, id)
+      return createForm(null, null, id, trigger.dataset.node)
     case 'imgAccount': {
       const { username, password } = await api('images/jobs/' + id + '/credentials')
       dialog.innerHTML = `<div class="dialog-top"><h2 id="dialog-title">测试账号</h2>${button('dismiss', 'X', '关闭')}</div>
@@ -254,7 +293,7 @@ export async function imageAction(action, trigger) {
           : '将清除这份安装介质。已保存的基盘不受影响。'
       formDialog(
         '确认' + title + '？',
-        `<input type="hidden" name="id" value="${esc(id)}">
+        `<input type="hidden" name="resource" value="${esc(id)}">
         <div class="target">${icon(job ? 'MonitorCog' : 'HardDrive')}<strong>${esc(job ? job.name || job.iso : id)}</strong></div>
         <p>${desc}此操作无法撤销。</p>`,
         title,
@@ -295,7 +334,7 @@ function uploadISO(form, file) {
 export async function submitImageForm(form) {
   if (ui.data.demo) throw new Error('演示模式无法操作真实镜像')
   const data = new FormData(form)
-  const id = data.get('id')
+  const id = data.get('resource')
   const op = form.id.slice(6)
   if (op === 'upload') {
     await uploadISO(form, data.get('file'))
@@ -311,6 +350,7 @@ export async function submitImageForm(form) {
     if (op === 'build')
       Object.assign(json, {
         name: data.get('name').trim(),
+        version: data.get('version').trim(),
         cpu: +data.get('cpu'),
         memory: +data.get('memory'),
         size: +data.get('size'),
