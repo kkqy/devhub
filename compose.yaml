@@ -1,48 +1,40 @@
+# 仅需此文件即可启动。可选参数写在同目录的 .env 中，下面是示例。
+# DEVHUB_VERSION=latest          # 两个镜像共用的版本，也可填 sha-<提交号> 或版本标签。
+# DEVHUB_BIND=127.0.0.1:8080     # 宿主机 HTTP 监听地址和端口，供本机反代或浏览器访问。
+# DEVHUB_DOCKER_SOCK=/var/run/docker.sock  # 宿主机 Docker 套接字，使用无特权 Docker 时按实际路径修改。
+
 services:
   devhub:
-    image: devhub-server:local
-    build:
-      context: .
-      target: server
-    depends_on:
-      - runtime
-    restart: unless-stopped
+    image: ghcr.io/kkqy/devhub:${DEVHUB_VERSION:-latest}  # 提供 Web、HTTP API 和 MCP 入口。
+    restart: unless-stopped  # 进程退出或主机重启后自动恢复，手动停止后保持关闭。
+    depends_on: [runtime]  # 先启动运行服务。
     ports:
       - "${DEVHUB_BIND:-127.0.0.1:8080}:8080"
-    environment:
-      DEVHUB_LISTEN: 0.0.0.0:8080
-      DEVHUB_TOKEN: "${DEVHUB_TOKEN:-}"
-      DEVHUB_ACCOUNTS: "${DEVHUB_ACCOUNTS:-}"
-      DEVHUB_RUNTIME_SOCKET: /run/devhub/runtime.sock
+    # DEVHUB_TOKEN=替换为管理员令牌  # 共享管理员令牌。两项均未设置时允许匿名管理。
+    # DEVHUB_ACCOUNTS='[{"name":"qa","role":"operator","project":"shop","token":"替换为独立令牌"}]'  # 项目账号及权限。
+    environment: [DEVHUB_TOKEN, DEVHUB_ACCOUNTS]  # 仅转发已配置的认证变量，不设置默认口令。
     volumes:
-      - control:/run/devhub:ro
+      - ./run:/run/devhub:ro  # 仅通过本地套接字转发请求，入口不挂载 Docker 套接字。
 
   runtime:
-    image: devhub-runtime:local
-    build:
-      context: .
-      target: runtime
-    restart: unless-stopped
-    stop_grace_period: 60s
+    image: &runtime_image ghcr.io/kkqy/devhub-runtime:${DEVHUB_VERSION:-latest}  # 管理容器和虚拟机。
+    restart: unless-stopped  # 自动恢复运行服务，手动停止后保持关闭。
+    stop_grace_period: 60s  # 停止时给正在处理的任务留出收尾时间。
+    env_file:
+      - path: ./.env  # 可选的部署配置，修改后执行 docker compose up -d。
+        required: false  # 缺少 .env 时使用内置默认值。
     environment:
-      DEVHUB_RUNTIME_SOCKET: /run/devhub/runtime.sock
-      DEVHUB_WORKER: /devhub-worker
-      DEVHUB_WINDOWS_WORKER: /devhub-worker.exe
-      DEVHUB_VM_ACCEL: "${DEVHUB_VM_ACCEL:-kvm}"
-      DEVHUB_RESERVE_MIB: "${DEVHUB_RESERVE_MIB:-4096}"
-      DEVHUB_MAX_VMS: "${DEVHUB_MAX_VMS:-2}"
-      DEVHUB_PRESSURE_PERCENT: "${DEVHUB_PRESSURE_PERCENT:-1}"
-      DEVHUB_LEASE_MINUTES: "${DEVHUB_LEASE_MINUTES:-480}"
-      DEVHUB_NODES: "${DEVHUB_NODES:-}"
-      DEVHUB_DATA: /data
-      DEVHUB_TEMPLATES: /templates
-      DEVHUB_IMAGES: /images
-      DEVHUB_VM_IMAGE: devhub-runtime:local
+      DEVHUB_VM_IMAGE: *runtime_image  # 启动虚拟机和制作基盘时使用已拉取的同版本运行镜像。
+      # 使用 .env 时无需改下面的行。若从终端导出变量，取消对应行的注释即可。
+      # DEVHUB_VM_ACCEL: "${DEVHUB_VM_ACCEL:-kvm}"  # 使用 KVM 加速，无 /dev/kvm 时可用 tcg 软件模拟。
+      # DEVHUB_RESERVE_MIB: "${DEVHUB_RESERVE_MIB:-4096}"  # 每台主机为系统预留的内存，单位 MiB。
+      # DEVHUB_MAX_VMS: "${DEVHUB_MAX_VMS:-2}"  # 每台主机的并发虚拟机上限，含制作机，0 暂停分配。
+      # DEVHUB_PRESSURE_PERCENT: "${DEVHUB_PRESSURE_PERCENT:-1}"  # 内存压力达到此百分比时暂停新增分配。
+      # DEVHUB_LEASE_MINUTES: "${DEVHUB_LEASE_MINUTES:-480}"  # 新环境的默认租期，单位为分钟，0 表示不限时。
+      # DEVHUB_NODES: "${DEVHUB_NODES:-}"  # 附加宿主机的 JSON 数组，包含名称、地址、令牌及可选配额。
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - control:/run/devhub
-      - ./templates:/templates:ro
-      - ./images:/images
-      - ./data:/data
-volumes:
-  control:
+      - "${DEVHUB_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock"  # 连接宿主机 Docker 引擎。
+      - ./run:/run/devhub  # 与 HTTP 入口共享的 Unix 套接字。
+      - ./data:/data  # 数据库、调度设置、操作记录和备份。
+      - ./images:/images  # 安装介质、基盘、固件和快照。
+      # - ./templates:/templates:ro  # 用本地 YAML 模板替换内置模板。

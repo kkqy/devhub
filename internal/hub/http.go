@@ -48,7 +48,7 @@ func problem(err error) map[string]string {
 		code = "environment_busy"
 	case errors.Is(err, busyDesktop):
 		code = "desktop_busy"
-	// 通过 docker exec 调用时，只能收到 Worker 的标准错误文本。
+	// 跨 Docker Engine 传递的 Worker 错误只有标准错误文本。
 	case errors.Is(err, context.Canceled), err.Error() == context.Canceled.Error():
 		code = "cancelled"
 	case errors.Is(err, context.DeadlineExceeded), err.Error() == context.DeadlineExceeded.Error(),

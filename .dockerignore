@@ -1,7 +1,20 @@
-*
+# 只允许构建用的源码、运行资源和明确列出的发布产物进入上下文。
+**
 !go.mod
 !go.sum
 !main.go
 !internal/
+!internal/**
 !cmd/
+!cmd/**
 !web/
+!web/**
+**/*_test.go
+!scripts/build-images.sh
+!templates/backend.yaml
+!templates/desktop.yaml
+!templates/linux.yaml
+!dist/devhub
+!dist/devhub-vm
+!dist/devhub-worker
+!dist/devhub-worker.exe

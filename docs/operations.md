@@ -2,6 +2,21 @@
 
 默认的 [compose.yaml](../compose.yaml) 在单机上运行 HTTP 入口与本地运行服务。多节点部署保留这两个服务，每台额外的 Linux 宿主机只运行 [compose.node.yaml](../compose.node.yaml)。一个中心保存任务记录和配置，节点负责本机 Docker。按需启用以下配置即可。
 
+## 部署镜像
+
+准备 Linux x86-64、支持 API v1.44 的 Docker Engine 和 [Docker Compose 2.24 或以上版本](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/#use-the-env_file-attribute)。将 `compose.yaml` 放在独立目录，执行 `docker compose up -d`。部署机只需拉取 GHCR 镜像。若拉取提示 `denied`，请用具有包读取权限的 GitHub 账号执行 `docker login ghcr.io -u 用户名`，按提示输入具有 `read:packages` 权限的[个人访问令牌（经典）](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)。
+
+| 镜像 | 用途 |
+| --- | --- |
+| `ghcr.io/kkqy/devhub` | HTTP 入口，包含编译进程序的 Web 页面 |
+| `ghcr.io/kkqy/devhub-runtime` | 中心运行服务、附加节点、虚拟机和基盘制作机，共用 Worker、QEMU 和固件 |
+
+配置写在 Compose 文件同目录的 `.env`，逐项说明见 [.env.example](../.env.example)。未创建 `.env` 也能启动中心。运行服务和附加节点会读取各自的整个 `.env`，请仅放本次部署需要的变量。HTTP 入口只转发两个认证变量。若用终端导出的变量配置调度、附加节点或加速方式，先取消对应 `environment` 行的注释。修改后执行 `docker compose up -d`。
+
+- `DEVHUB_VERSION` 默认为 `latest`，对应最近一次主分支镜像发布。可填 `sha-` 加已发布的完整提交号，或已发布的版本标签，例如 `v1.0.0`。同一份配置同时选择入口、运行服务和新建虚拟机使用的镜像。附加节点单独设置相同的版本。
+- `./data` 保存 SQLite 数据与备份，`./images` 保存镜像文件，`./run` 只存放进程间通信套接字。目录相对于 Compose 文件，没有需要迁移的 Compose 数据卷。只有连接宿主机 Docker 引擎的套接字默认使用绝对路径 `/var/run/docker.sock`，路径不同可设置 `DEVHUB_DOCKER_SOCK`。
+- 三个默认模板随运行镜像提供。管理后台保存的模板在数据库中。需要自行维护文件时再[挂载模板目录](#本地模板目录)。
+
 ## 访问权限
 
 在中心节点的 `.env` 中配置。示例中的值需替换为各不相同的随机令牌，JSON 数组写在同一行并放进单引号。使用 `docker compose up -d` 应用变更。
@@ -26,7 +41,7 @@ DEVHUB_ACCOUNTS='[{"name":"qa","role":"operator","project":"shop","token":"替�
 
 ## 添加宿主机
 
-在第二台 Linux x86-64 宿主机上使用同一版本的项目和 Docker。为节点设置专用令牌。若只在本机运行反代，保留默认的 `127.0.0.1:8081`。直接连接时绑定中心能访问的内网地址，并仅允许控制中心访问。跨不可信网络时使用带 HTTPS 的反代。
+在第二台 Linux x86-64 宿主机上单独保存 [compose.node.yaml](../compose.node.yaml)，使用与中心一致的镜像版本。为节点创建独立的 `.env` 并设置专用令牌。若只在本机运行反代，保留默认的 `127.0.0.1:8081`。直接连接时绑定中心能访问的内网地址，并仅允许控制中心访问。跨不可信网络时使用带 HTTPS 的反代。
 
 ```dotenv
 DEVHUB_NODE_BIND=10.0.0.2:8081
@@ -35,7 +50,7 @@ DEVHUB_VM_ACCEL=kvm
 ```
 
 ```sh
-docker compose -f compose.node.yaml up -d --build
+docker compose -f compose.node.yaml up -d
 docker compose -f compose.node.yaml ps
 ```
 
@@ -81,6 +96,14 @@ DEVHUB_NODES='[{"name":"lab-b","url":"http://10.0.0.2:8081","token":"替换为�
 - 任务标识以账号、项目和 `task_id` 为范围。相同标识重复申请会返回原记录。取消适用于排队和首次创建。首次创建失败时会尝试清理本次已登记的机器和网络。清理完成后可以重试。残留资源需先检查，重置、恢复、释放和移除机器前请取回必要数据。
 
 ## 模板和端口
+
+### 本地模板目录
+
+默认直接使用镜像内的模板。要从文件维护模板，已有 `templates/` 的部署请保留原文件。全新部署可先在中心启动后执行 `docker compose cp runtime:/templates/. ./templates/`，把三个内置模板复制出来。
+
+取消 `compose.yaml` 中 `- ./templates:/templates:ro` 的注释，执行 `docker compose up -d`。本地目录会替换整个内置目录。之后编辑 YAML 并执行 `docker compose restart runtime` 重新加载。
+
+### 后台管理
 
 管理后台可用 YAML 新建、导入、复制和编辑模板。管理员保存的版本放在 SQLite 中，优先于同 ID 的 `templates/*.yaml`。删除后台版本后恢复对应的文件版本。改动仅影响新申请。下面的示例需要目标节点可用的 Ubuntu 和 Redis 镜像。
 
@@ -143,11 +166,38 @@ docker compose exec -T runtime /devhub backup
 完整备份建议在维护窗口进行。
 
 1. 停止新申请，确认无排队、制作、导出或其他变更任务。保存必要的产物，停止环境并等待关机。
-2. 执行备份命令，再用 `docker compose stop` 停止中心。备份 `data/`、`images/`（包括隐藏的 `.snapshots/` 和配套固件）、`templates/` 和受保护的部署配置。其他节点也分别备份各自的镜像目录。
+2. 执行备份命令，再用 `docker compose stop` 停止中心。备份 `data/`、`images/`（包括隐藏的 `.snapshots/` 和配套固件）、自行挂载的 `templates/` 和受保护的部署配置。其他节点也分别备份各自的镜像目录。
 3. 同步保存各节点 Docker 资源。环境记录引用容器与网络 ID。快照包含名为 `devhub-snapshot` 的本地 Docker 镜像以及匿名卷的 tar 归档。需要原地完整恢复时，使用能够保留 Docker 引擎数据和资源 ID 的宿主机级一致性备份。不要直接清理这些镜像。
 4. 恢复前停止中心，另行保留当前数据。将同一时间点的 Docker 数据、项目目录、节点配置和数据库放回原位置。若使用单独的数据库备份，将副本放入独立恢复目录并命名为 `devhub.db`，不要混入其他版本的 SQLite 日志文件。确认所需的节点名称、目录与基盘均正确，再启动节点和中心。
 5. 在控制台核对节点、原环境的机器与快照。先用副本验证应用和文件，不要在数据不完整时重置原环境。只有数据库记录时，请用模板、基盘和项目文件重新申请。
 
 ## 升级
 
-先备份，核对本地配置与 [示例](../.env.example) 的差别，保留已有令牌。各节点用相同代码执行 `docker compose -f compose.node.yaml up -d --build`，中心执行 `docker compose up -d --build`。已有环境没有设置到期时间的，升级后继续保留。已有容器和虚拟机不会自动替换 Worker。新功能需要新版 Worker 时，请在新环境验证后再切换模板。详见 [基盘升级](virtual-machines.md#另存基盘与升级)。
+先备份，核对本地配置与[示例](../.env.example)的差别，保留已有令牌、目录和 Compose 项目名。**从本地构建版切换时**，换用新 Compose 文件。若使用了本地 YAML 模板，请先启用[模板目录映射](#本地模板目录)，否则只会看到内置模板和数据库中保存的版本。旧版的 `control` 卷只存放套接字，升级时无需复制。
+
+各节点和中心在各自的部署目录内执行以下命令。使用固定版本时先更新各自 `.env` 的 `DEVHUB_VERSION`。
+
+```sh
+# 在每个附加节点上执行
+docker compose -f compose.node.yaml pull
+docker compose -f compose.node.yaml up -d
+
+# 在中心执行
+docker compose pull
+docker compose up -d
+docker compose ps
+```
+
+已有环境没有设置到期时间的，升级后继续保留。已有容器和虚拟机不会自动替换 Worker。新功能需要新版 Worker 时，请在新环境验证后再切换模板。详见[基盘升级](virtual-machines.md#另存基盘与升级)。
+
+## 从源码构建镜像
+
+在装有 Go、Docker 和 Buildx 的 Linux x86-64 开发机上，从项目根目录运行以下命令。标签 `dev` 只供本机验证。
+
+```sh
+sh scripts/build-images.sh
+VERSION=dev docker buildx bake --file docker-bake.hcl --load
+DEVHUB_VERSION=dev docker compose up -d --pull never
+```
+
+[发布工作流](../.github/workflows/images.yml)在 `master` 上的构建输入变更、推送以 `v` 和数字开头的标签或手动触发时运行。仅改文档或测试不会触发主分支发布。Actions 缓存 Go 模块与编译结果，先生成主程序、虚拟机程序和两个平台的 Worker，再用 Bake 并行打包，复用前一次发布的运行依赖层。发布结束时核对 GHCR 版本标签和提交标签的摘要。在本仓库手动运行时，还会按提交标签拉取两个镜像，用 Compose 启动中心，检查本地节点、内置模板和数据库备份。

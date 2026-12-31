@@ -6,7 +6,7 @@
 
 在 Linux x86-64 宿主机上检查 `ls -l /dev/kvm`。Docker 需要能把这个设备交给虚拟机承载容器。控制台的「检测到 KVM」表示系统暴露了对应内核模块，实际设备权限以启动结果为准。若 Docker 所在的主机本身也是虚拟机，需要上层开放嵌套虚拟化。
 
-没有 KVM 时，可在 `.env` 设置 `DEVHUB_VM_ACCEL=tcg`，用 QEMU 软件模拟。它适合验证安装流程，速度明显低于硬件加速。修改配置后执行 `docker compose up -d`，设置对新创建的虚拟机生效。首次部署或从旧版升级时执行 `docker compose up -d --build`，让运行镜像包含 Windows Worker、辅助光盘工具、OVMF 和虚拟 TPM。
+没有 KVM 时，可在 `.env` 设置 `DEVHUB_VM_ACCEL=tcg`，用 QEMU 软件模拟。它适合验证安装流程，速度明显低于硬件加速。修改配置后执行 `docker compose up -d`，设置对新创建的虚拟机生效。Compose 直接拉取包含 Windows Worker、辅助光盘工具、OVMF 和虚拟 TPM 的运行镜像。虚拟机与制作机共用该镜像的版本。更新请参考[升级说明](operations.md#升级)。
 
 使用 KVM 时，新建 Windows 虚拟机的启动健康检查宽限期为 5 分钟。使用软件模拟时，虚拟机的启动宽限期为 15 分钟，停止或重启时 Docker 最多等待 5 分钟让系统正常关机。宽限期内仍会检查连接，Worker 一旦响应就会显示已连接。已有虚拟机沿用创建时的设置。
 
@@ -76,7 +76,7 @@ DevHub 在 KVM 下最多等待 10 分钟，在软件模拟下最多等待 30 分
 - DevHub 为每个基盘生成一个随机密码，登录用户为 `DevHub`，具有该测试系统的本地管理员权限。Windows 会使用这个账号自动登录。Worker 在交互桌面内运行。用同一基盘克隆的机器继承相同的初始凭据，适用于可信团队的隔离测试。
 - 常规状态和 `vm_images` 不返回密码。后台的账号查看接口仅供管理员使用。未配置任何账号或共享令牌时，能访问管理接口的人也能读取测试密码。账号记录保存在 `data/devhub.db`，基盘和制作中的应答盘也含登录信息。请妥善管理备份和访问权限。
 - 完成后，`images/windows.qcow2` 是只读父盘，`images/windows.qcow2.state/` 存放配套的 UEFI 变量和虚拟 TPM 状态。保持它们同名、在同一目录下，一起备份和迁移。每台虚拟机在自己的容器中创建副本和差分盘。安装用的辅助光盘不会附加到日常任务。
-- 上传和保存只允许使用新文件名。更新系统时制作新版本，在后台修改模板的 `image` 即可切换。直接编辑 `templates/` 中的文件后需执行 `docker compose restart runtime`。同名的后台版本优先。模板配置本身不占用基盘。只要环境、快照或制作任务仍引用原基盘，后台就拒绝删除。使用中的 ISO 同样受保护。不要直接在宿主机替换被引用的文件。
+- 上传和保存只允许使用新文件名。更新系统时制作新版本，在后台修改模板的 `image` 即可切换。启用[本地模板目录](operations.md#本地模板目录)后，直接编辑 `templates/` 中的文件需执行 `docker compose restart runtime`。同名的后台版本优先。模板配置本身不占用基盘。只要环境、快照或制作任务仍引用原基盘，后台就拒绝删除。使用中的 ISO 同样受保护。不要直接在宿主机替换被引用的文件。
 - 放弃未完成的下载会清除对应分片。删除已发布的基盘会同时清除其配套的固件状态和测试账号记录。
 
 ## 从 Linux 云镜像制作基盘
@@ -120,7 +120,15 @@ Rename-Item .\updated.exe devhub-worker.exe
 
 ### 导出 Worker
 
-在项目根目录使用带 Buildx 的 Docker 构建并导出文件。自动制作基盘和普通 Linux 开发容器无需单独导出 Worker。
+自动制作基盘和普通 Linux 开发容器无需单独导出 Worker。手工安装时，可在部署目录从运行服务复制所需的程序。
+
+```sh
+mkdir -p dist
+docker compose cp runtime:/devhub-worker ./dist/
+docker compose cp runtime:/devhub-worker.exe ./dist/
+```
+
+在源码目录也可以使用带 Buildx 的 Docker 构建并导出两个文件。
 
 ```sh
 docker build --target workers --output ./dist .
@@ -152,7 +160,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/devhub-worker ./cmd/worke
 
 ### Linux 虚拟机
 
-将 `devhub-worker` 放到来宾的 `/usr/local/bin/`，确保具有可执行权限。在可写的工作目录启动 `/usr/local/bin/devhub-worker guest`，并配置随系统启动。Linux 来宾的 Worker 提供命令、文件和进程工具。Web 可以通过虚拟机控制台看到来宾画面并发送键鼠。创建 `templates/kernel.yaml` 可将下面的模板加入控制台。
+将 `devhub-worker` 放到来宾的 `/usr/local/bin/`，确保具有可执行权限。在可写的工作目录启动 `/usr/local/bin/devhub-worker guest`，并配置随系统启动。Linux 来宾的 Worker 提供命令、文件和进程工具。Web 可以通过虚拟机控制台看到来宾画面并发送键鼠。可在后台导入下面的模板，或启用[本地模板目录](operations.md#本地模板目录)并创建 `templates/kernel.yaml`。
 
 ```yaml
 name: Linux 内核测试
@@ -167,7 +175,7 @@ machines:
     memory: 4096
 ```
 
-将基盘放在 `images/linux.qcow2`，执行 `docker compose restart runtime` 重新载入模板。仅添加模板已引用的磁盘文件时，无需重启服务。
+将基盘放在 `images/linux.qcow2`。使用文件模板时，执行 `docker compose restart runtime` 重新载入模板。仅添加模板已引用的磁盘文件时，无需重启服务。
 
 ## 人工接管和录屏
 
@@ -179,7 +187,7 @@ machines:
 
 在控制台创建「跨平台联调」环境。看到「运行中」后，打开 `client` 的机器详情，确认 Worker 已连接，再查看「桌面截图」。从 Agent 执行 `exec`，目标填 `环境ID/client`，命令填 `whoami`，结果应为准备镜像时的交互用户。
 
-每台虚拟机运行在自己的容器中。QEMU 使用[用户态网络](https://www.qemu.org/docs/master/system/devices/net.html)，把承载容器本机的 `127.0.0.1:17671` 转入来宾。容器中的 `docker exec` 调用会经此前往 Worker。`guest` 模式可执行命令且没有独立身份验证，只适合运行在这个隔离网络内。不要在连接办公网的物理机上直接运行 `guest`。
+每台虚拟机运行在自己的容器中。QEMU 使用[用户态网络](https://www.qemu.org/docs/master/system/devices/net.html)，把承载容器本机的 `127.0.0.1:17671` 转入来宾。运行服务通过 Docker Engine 的 Exec 接口在承载容器内访问 Worker。`guest` 模式可执行命令且没有独立身份验证，只适合运行在这个隔离网络内。不要在连接办公网的物理机上直接运行 `guest`。
 
 - **Windows 访问 Linux**。让 Linux 服务监听 `0.0.0.0:9000`。在 `env_status` 中查找 `环境ID/server` 的 `ip`，从 Windows 访问该 IP 的 9000 端口。若来宾 DNS 可以解析角色名，也可以直接用 `server:9000`。
 - **Linux 主动连接 Windows**。若客户端需要接收回调，在虚拟机配置中填写允许同环境访问的 TCP 端口，或给模板的 `client` 机器添加 `ports: [9001]`。让 Windows 应用监听相应端口并在来宾防火墙放行。Linux 容器即可访问 `client:9001`。QEMU 在承载容器内做同端口转发。需要宿主机访问时另加 `publish: [9001]`，实际映射到节点本机回环地址的随机端口。控制台显示的是承载容器的 IP。默认不转发应用端口，`17671` 专用于 Worker。

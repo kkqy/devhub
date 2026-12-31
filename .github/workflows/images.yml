@@ -1,0 +1,93 @@
+name: 构建并发布 DevHub 镜像
+
+on:
+  push:
+    branches: [master]
+    tags: ['v[0-9]*']
+    paths:
+      - .github/workflows/images.yml
+      - .dockerignore
+      - Dockerfile
+      - docker-bake.hcl
+      - scripts/build-images.sh
+      - go.mod
+      - go.sum
+      - main.go
+      - cmd/vm/**
+      - cmd/worker/**
+      - internal/**
+      - '!**/*_test.go'
+      - web/**
+      - templates/backend.yaml
+      - templates/desktop.yaml
+      - templates/linux.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: 编译服务、虚拟机程序及两个平台的 Worker
+        run: sh scripts/build-images.sh
+
+      - name: 登录 GitHub 容器仓库
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: 并行发布两个镜像并核对 GHCR 标签
+        env:
+          REVISION: ${{ github.sha }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+        shell: bash
+        run: |
+          export REPOSITORY="${GITHUB_REPOSITORY,,}"
+          mkdir -p .tmp
+          docker buildx bake --file docker-bake.hcl --push --metadata-file .tmp/images.json
+
+          # 只读取清单即可核对镜像摘要，无需重新下载各层。
+          for target in server runtime; do
+            image="ghcr.io/$REPOSITORY"
+            if [[ $target == runtime ]]; then image+="-runtime"; fi
+            digest=$(jq -er --arg target "$target" '.[$target]["containerimage.digest"]' .tmp/images.json)
+            for tag in "$VERSION" "sha-$REVISION"; do
+              hash=$(docker buildx imagetools inspect --raw "$image:$tag" | sha256sum)
+              [[ "sha256:${hash%% *}" == "$digest" ]]
+              echo "$image:$tag @ $digest" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
+
+      - name: 手动发布时从 GHCR 拉取并验证 Compose 部署
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'kkqy/devhub'
+        env:
+          DEVHUB_VERSION: sha-${{ github.sha }}
+        shell: bash
+        run: |
+          trap 'docker compose down' EXIT
+          docker compose up -d --pull always
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/api/state |
+            jq -e '.error == null and any(.templates[]; .id == "linux") and any(.nodes[]; .name == "local")'
+          docker compose exec -T runtime /devhub backup

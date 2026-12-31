@@ -1,22 +1,23 @@
-# 在额外的 Linux 宿主机上单独部署。仅向控制中心开放此入口。
+# 在附加宿主机上单独使用。启动前必须在 .env 设置 DEVHUB_NODE_TOKEN，且只向中心开放端口。
+# DEVHUB_VERSION=latest          # 运行镜像版本，应与中心一致。
+# DEVHUB_NODE_BIND=127.0.0.1:8081  # 节点 HTTP 监听地址和端口，跨主机时指定中心可达的内网地址。
+# DEVHUB_DOCKER_SOCK=/var/run/docker.sock  # 此节点的 Docker 套接字路径。
+
 services:
   node:
-    image: devhub-runtime:local
-    build:
-      context: .
-      target: runtime
-    command: ["node"]
-    restart: unless-stopped
-    stop_grace_period: 60s
+    image: &runtime_image ghcr.io/kkqy/devhub-runtime:${DEVHUB_VERSION:-latest}  # 与中心共用运行镜像。
+    command: ["node"]  # 启动节点服务，调度和账号管理由中心负责。
+    restart: unless-stopped  # 自动恢复节点服务，手动停止后保持关闭。
+    stop_grace_period: 60s  # 允许正在处理的任务正常结束。
     ports:
       - "${DEVHUB_NODE_BIND:-127.0.0.1:8081}:8080"
+    env_file:
+      - path: ./.env  # 只放此节点的专用配置，不要复制中心的令牌。
+        required: false  # 通过终端提供节点令牌时可省略此文件。
     environment:
-      DEVHUB_LISTEN: 0.0.0.0:8080
-      DEVHUB_NODE_TOKEN: "${DEVHUB_NODE_TOKEN:?请设置节点专用令牌}"
-      DEVHUB_WORKER: /devhub-worker
-      DEVHUB_VM_ACCEL: "${DEVHUB_VM_ACCEL:-kvm}"
-      DEVHUB_IMAGES: /images
-      DEVHUB_VM_IMAGE: devhub-runtime:local
+      DEVHUB_NODE_TOKEN: "${DEVHUB_NODE_TOKEN:?请设置节点专用令牌}"  # 中心访问本节点的专用令牌。
+      DEVHUB_VM_IMAGE: *runtime_image  # 虚拟机使用已拉取的同版本运行镜像。
+      # DEVHUB_VM_ACCEL: "${DEVHUB_VM_ACCEL:-kvm}"  # 无 /dev/kvm 时设为 tcg 使用软件模拟。
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - ./images:/images
+      - "${DEVHUB_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock"  # 连接节点的 Docker 引擎。
+      - ./images:/images  # 节点本地基盘、固件和快照。

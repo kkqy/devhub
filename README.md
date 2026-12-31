@@ -8,14 +8,17 @@
 
 ## 先跑起来
 
-使用 Linux x86-64 主机、Docker Engine（需支持 API v1.44）和 Docker Compose 插件。在项目根目录执行以下命令。
+准备 Linux x86-64 主机、支持 API v1.44 的 Docker Engine 和 Docker Compose 2.24 或以上版本。首次部署只需在空目录下载 [compose.yaml](compose.yaml)。已有仓库时从项目根目录直接执行 `docker compose up -d`。
 
 ```sh
-cp .env.example .env
-# 如果需要共享口令，在 .env 中填写 DEVHUB_TOKEN
-docker compose up -d --build
+curl -fL https://raw.githubusercontent.com/kkqy/devhub/master/compose.yaml -o compose.yaml
+docker compose up -d
 docker compose ps
 ```
+
+Compose 从 GHCR 拉取 `ghcr.io/kkqy/devhub` 和 `ghcr.io/kkqy/devhub-runtime`，部署机无需安装 Go 或检出源码。若镜像需要授权，请先[登录 GHCR](docs/operations.md#部署镜像)。默认使用 `latest`，可以用 `DEVHUB_VERSION` 固定两个镜像的版本。
+
+**默认只监听本机，未配置令牌时访问者可进行管理操作。** 接入反代前，在 `compose.yaml` 同目录创建 `.env`，按[带注释的配置示例](.env.example)设置 `DEVHUB_TOKEN` 或项目账号，再执行 `docker compose up -d`。已有部署见[升级说明](docs/operations.md#升级)。
 
 打开 [本机控制台](http://127.0.0.1:8080/)，点「创建环境」，选「Linux 开发环境」。默认使用 `ubuntu:24.04`，第一次使用时会拉取本机没有的镜像。等机器详情显示 Worker 已连接，就可以从 Agent 执行命令。只运行容器时无需 KVM 和虚拟机磁盘。
 
@@ -45,7 +48,7 @@ docker compose ps
 - 新环境默认从分配开始计时，8 小时到期停机并保留数据。可以续租、固定、整套启停。内存不足、压力升高或虚拟机名额已满时，新申请会排队，可以取消。在「宿主机与队列」查看原因。
 - 管理员可在「宿主机与队列」打开目标主机的「调度设置」，调整系统预留内存、并发虚拟机上限和内存压力阈值，也能修改所有主机的新环境默认租期。保存后立即重新检查队列，已有机器和租约不受影响。详见[容量和租约](docs/operations.md#容量和租约)。
 - 需要复现时先停止整套环境，再保存快照。可在原节点创建独立副本，也可以选择覆盖并启动原环境。快照保留容器文件、匿名数据卷和虚拟机磁盘，不保留进程内存。
-- 可以在 Web 创建自定义组合，或为现有环境追加机器。需要独立内核的 Linux 测试可选择 `vm` 和 `linux`。管理员可在「环境模板」编辑、导入、导出 YAML，保存后立即生效。也可在 `templates/` 新建 YAML 后执行 `docker compose restart runtime`。现有环境保留申请时的机器配置。
+- 可以在 Web 创建自定义组合，或为现有环境追加机器。需要独立内核的 Linux 测试可选择 `vm` 和 `linux`。管理员可在「环境模板」编辑、导入、导出 YAML，保存后立即生效。若要直接管理 YAML 文件，先[启用本地模板目录](docs/operations.md#本地模板目录)。现有环境保留申请时的机器配置。
 - 开发容器默认注入 Linux Worker，工作目录为 `/workspace`，执行命令需要镜像提供 `/bin/sh`。可用 `command: ["/bin/sh", "-c", "…"]` 同时启动主程序，主程序退出会结束容器。`native: true` 保留镜像原有入口，适合 Redis 等配套服务，只提供实例操作和 Docker 日志。
 - 虚拟机默认使用 `/dev/kvm`。没有硬件加速时可在 `.env` 中设置 `DEVHUB_VM_ACCEL=tcg`，执行 `docker compose up -d` 让新配置生效。软件模拟下安装、启动和运行都会慢很多。
 
@@ -81,7 +84,7 @@ docker compose ps
 
 ```sh
 go build -o dist/devhubctl ./cmd/devhubctl
-# 或用 Docker 构建当前 Linux 平台的命令行工具
+# 或用 Docker 构建 Linux x86-64 命令行工具
 docker build --target cli --output type=local,dest=dist .
 ```
 
@@ -122,11 +125,13 @@ Compose 部署的两个常驻服务中，仅 `runtime` 挂载 Docker 套接字�
 | 重置环境 | 保留环境 ID，按照当前配置重建网络和全部机器，原实例 ID 和测试数据失效 |
 | 释放环境 | 删除该环境的机器、匿名卷、差分盘和专属网络，保留缓存镜像和基盘 |
 
-`data/devhub.db` 保存调度设置、分配记录、操作历史、制作任务和测试账号密码。`images/` 保存安装介质、未完成的下载、制作中的磁盘、已发布的基盘及其固件状态。备份时还要考虑各节点的 Docker 镜像、机器可写层和卷，限制备份读取权限。管理页面显示最近 200 条操作，约每 5 秒采集一次指标，内存中保留约 1 小时的趋势。实例 CPU 的 100% 表示使用一个核心，虚拟机指标包含 QEMU 的开销。数据磁盘显示运行服务工作目录所在文件系统的占用。
+Compose 的目录均相对于部署文件，管理服务不创建 Docker 数据卷。`run/` 只存放入口与运行服务间的 Unix 套接字，无需备份。`data/devhub.db` 保存调度设置、分配记录、操作历史、制作任务和测试账号密码。`images/` 保存安装介质、未完成的下载、制作中的磁盘、已发布的基盘及其固件状态。备份时还要考虑各节点的 Docker 镜像、机器可写层和卷，限制备份读取权限。管理页面显示最近 200 条操作，约每 5 秒采集一次指标，内存中保留约 1 小时的趋势。实例 CPU 的 100% 表示使用一个核心，虚拟机指标包含 QEMU 的开销。数据磁盘显示运行服务工作目录所在文件系统的占用。
 
 `docker compose down` 只停止并移除管理服务，不回收动态创建的测试机器。卸载前请先释放环境并结束制作任务。保留 `data/`、`images/` 目录及 Docker 资源即可在服务重启后继续管理。启动时若发现中断的操作，控制台会显示失败原因，可检查后重置或释放。
 
 ## 开发和验证
+
+镜像由 [GitHub Actions](.github/workflows/images.yml) 发布。需要验证本地修改时，参见[从源码构建镜像](docs/operations.md#从源码构建镜像)。
 
 ```sh
 go test -race . ./internal/hub ./internal/workspace ./internal/winimage ./cmd/...

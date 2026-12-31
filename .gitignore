@@ -1,5 +1,6 @@
 .tmp/
 data/
+/run/
 images/*
 !images/.gitkeep
 .env
