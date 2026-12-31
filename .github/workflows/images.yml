@@ -46,8 +46,14 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
 
-      - name: 编译服务、虚拟机程序及两个平台的 Worker
-        run: sh scripts/build-images.sh
+      - name: 并行启动 BuildKit 和编译服务、虚拟机程序及 Worker
+        shell: bash
+        run: |
+          # 托管运行器已有 Buildx，拉取构建器镜像时可以同时编译 Go 程序。
+          docker buildx create --name devhub --driver docker-container --bootstrap &
+          builder=$!
+          sh scripts/build-images.sh
+          wait "$builder"
 
       - name: 登录 GitHub 容器仓库
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -55,8 +61,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: 并行发布两个镜像并核对 GHCR 标签
         env:
@@ -66,7 +70,7 @@ jobs:
         run: |
           export REPOSITORY="${GITHUB_REPOSITORY,,}"
           mkdir -p .tmp
-          docker buildx bake --file docker-bake.hcl --push --metadata-file .tmp/images.json
+          docker buildx bake --builder devhub --file docker-bake.hcl --push --metadata-file .tmp/images.json
 
           # 只读取清单即可核对镜像摘要，无需重新下载各层。
           for target in server runtime; do

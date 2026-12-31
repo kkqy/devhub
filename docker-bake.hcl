@@ -17,6 +17,8 @@ target "release" {
   context   = "."
   platforms = ["linux/amd64"]
   args      = { ARTIFACTS = "prebuilt" }
+  # 两个目标都复用主程序层，运行镜像还可复用系统依赖层。
+  cache-from = ["type=registry,ref=ghcr.io/${REPOSITORY}-runtime:latest"]
   labels = {
     "org.opencontainers.image.source"   = "https://github.com/${REPOSITORY}"
     "org.opencontainers.image.revision" = REVISION
@@ -38,7 +40,6 @@ target "runtime" {
   inherits = ["release"]
   target   = "runtime"
   tags     = image_tags("ghcr.io/${REPOSITORY}-runtime")
-  # 复用已发布的系统依赖层，无需再上传一份独立的镜像构建缓存。
-  cache-from = ["type=registry,ref=ghcr.io/${REPOSITORY}-runtime:latest"]
-  cache-to   = ["type=inline"]
+  # 缓存随运行镜像一起发布，无需额外上传构建缓存。
+  cache-to = ["type=inline"]
 }
