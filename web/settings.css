@@ -1,0 +1,353 @@
+/* 每个面板保留标题和操作栏，表单与账号列表独立滚动。 */
+.settings-grid {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1.18fr) minmax(0, 1fr);
+  gap: var(--gap);
+  --inset: clamp(16px, 1.4vw, 26px);
+}
+.config-panel,
+#policy,
+#set-policy,
+#access-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+#policy,
+#set-policy,
+#access-body {
+  flex: 1;
+}
+.config-panel {
+  overflow: hidden;
+}
+.config-title,
+.config-title h2,
+.host-select,
+#host-controls,
+.host-url,
+#set-policy h3,
+.policy-info,
+.policy-footer,
+.admin-summary,
+.admin-summary .readonly,
+.user-tools {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.config-title,
+.host-select,
+.policy-info,
+.policy-footer {
+  justify-content: space-between;
+}
+.config-title,
+.policy-footer {
+  padding: 13px var(--inset);
+}
+.config-title {
+  border-bottom: 1px solid var(--line);
+}
+.config-title .ico,
+#set-policy h3 .ico {
+  color: var(--blue);
+}
+.config-title .primary .ico {
+  color: inherit;
+}
+#host-picker {
+  padding: 14px var(--inset) 0;
+}
+.host-select .choose {
+  border: 1px solid var(--line);
+  min-width: 0;
+  flex: 1;
+  max-width: 360px;
+}
+#settings-node {
+  width: 100%;
+  height: 36px;
+  font-size: 14px;
+  font-weight: 550;
+}
+#host-controls,
+.policy-info button {
+  flex: none;
+}
+#policy > .empty,
+#policy > .muted {
+  margin: var(--inset);
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+#set-policy .form-body {
+  flex: 1;
+  padding: 16px var(--inset);
+}
+.host-url {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: var(--muted);
+}
+.host-url small {
+  margin-left: auto;
+  flex: none;
+}
+#set-policy h3 {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin-top: 18px;
+}
+.policy-field {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(156px, 31%);
+  gap: 5px 12px;
+}
+.policy-field label {
+  color: var(--ink);
+  font-size: 14px;
+}
+.policy-info {
+  grid-column: 1 / -1;
+}
+.policy-info small,
+.policy-info button,
+.policy-footer small {
+  font-size: 12.5px;
+}
+.policy-value {
+  position: relative;
+}
+.policy-value input,
+.policy-value select {
+  height: 36px;
+  padding-block: 5px;
+}
+.policy-value input {
+  text-align: right;
+  padding-right: 43px;
+  font-variant-numeric: tabular-nums;
+}
+.policy-value span {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+  font-size: 12px;
+}
+.policy-footer {
+  background: var(--stripe);
+  border-top: 1px solid var(--line);
+}
+#access-body {
+  padding: var(--inset);
+  gap: 16px;
+}
+.admin-summary {
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--blue-soft);
+}
+.admin-summary small,
+.user-entry small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12.5px;
+}
+.admin-summary .resource-icon {
+  background: var(--paper);
+  color: var(--blue);
+}
+.admin-summary > div,
+.user-entry > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.admin-summary .readonly {
+  color: var(--blue);
+  gap: 5px;
+  margin-left: auto;
+}
+.user-title {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.user-title h3 small {
+  margin-left: 4px;
+}
+.user-list {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.user-list .empty {
+  min-height: 100%;
+  padding: 16px 0;
+}
+.user-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 14px;
+  border-top: 1px solid var(--line);
+  padding-block: 12px;
+}
+.role-label {
+  padding: 3px 9px;
+  font-size: 12px;
+  border-radius: 6px;
+  background: var(--stripe);
+  color: var(--muted);
+}
+.role-label[data-role='operator'] {
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+.role-label[data-role='agent'] {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+.user-tools {
+  gap: 1px;
+}
+.user-tools button:last-child:hover,
+#host-controls .icon-btn:hover {
+  color: var(--bad-ink);
+  background: var(--bad-bg);
+}
+.role-help {
+  background: var(--stripe);
+  border-radius: 10px;
+  padding: 14px;
+  display: grid;
+  gap: 9px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.role-help strong {
+  display: inline-block;
+  min-width: 74px;
+  font-weight: 550;
+}
+#project-secret {
+  user-select: all;
+}
+@media (max-width: 1100px) {
+  #content[data-page='settings'] {
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: var(--gap);
+  }
+  [data-page='settings'] .page-tabs {
+    display: flex;
+  }
+  .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-grid[data-tab='hosts'] #users-panel,
+  .settings-grid[data-tab='users'] #hosts-panel {
+    display: none;
+  }
+}
+@media (max-width: 550px) {
+  .settings-grid {
+    --inset: 12px;
+  }
+  .config-title,
+  .policy-footer {
+    padding-block: 10px;
+  }
+  .config-title h2 {
+    font-size: 15px;
+    gap: 6px;
+  }
+  .config-title button {
+    padding-inline: 9px;
+  }
+  .policy-field {
+    grid-template-columns: minmax(0, 1fr) 146px;
+    gap: 4px 8px;
+  }
+  .policy-info button {
+    min-height: 32px;
+  }
+  .policy-value select {
+    font-size: 13px;
+  }
+  .user-entry {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 12px;
+    padding-block: 10px 6px;
+  }
+  .user-entry > div:first-child {
+    grid-column: 1 / -1;
+  }
+  .role-label {
+    justify-self: start;
+  }
+  .user-tools {
+    gap: 8px;
+  }
+  .user-tools .icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+  #access-body {
+    gap: 12px;
+  }
+  .admin-summary {
+    padding: 12px 9px;
+  }
+  .user-title > small {
+    display: none;
+  }
+  .role-help {
+    padding: 12px;
+  }
+}
+@media (max-height: 485px) and (min-width: 520px) {
+  #hosts-panel .config-title h2 {
+    display: none;
+  }
+  #hosts-panel {
+    display: grid;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto;
+  }
+  #hosts-panel .config-title {
+    grid-area: 1 / 2;
+    border-bottom: 0;
+    padding-left: 0;
+  }
+  #host-picker {
+    grid-area: 1 / 1;
+  }
+  #policy {
+    grid-column: 1 / -1;
+  }
+  #host-picker {
+    align-self: center;
+    padding: 0 var(--inset);
+  }
+}
+@media (max-height: 580px) {
+  #access-body {
+    display: block;
+    overflow: auto;
+  }
+  #access-body > * + * {
+    margin-top: 12px;
+  }
+  .user-list {
+    overflow: visible;
+  }
+  .config-title,
+  .policy-footer,
+  #set-policy .form-body {
+    padding-block: 7px;
+  }
+}

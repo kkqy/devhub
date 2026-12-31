@@ -58,6 +58,7 @@ func limits() (nodeLimits, int, error) {
 
 // 未指定的参数始终跟随部署配置。显式的 0 和未设置含义不同。
 type nodeOverrides struct {
+	Accel           *string  `json:"accel,omitempty"`
 	Reserve         *int     `json:"reserve_mib,omitempty"`
 	MaxVMs          *int     `json:"max_vms,omitempty"`
 	PressurePercent *float64 `json:"pressure_percent,omitempty"`
@@ -74,6 +75,22 @@ func (o nodeOverrides) resolve(base nodeLimits) nodeLimits {
 		base.PressurePercent = *o.PressurePercent
 	}
 	return base
+}
+
+func (n *node) apply(o nodeOverrides) {
+	n.status.nodeLimits = o.resolve(n.defaults)
+	n.accelOverride = o.Accel
+	n.status.Accel = n.defaultAccel
+	if o.Accel != nil {
+		n.status.Accel = *o.Accel
+	}
+}
+
+func (h *Hub) acceleration(name string) string {
+	n := h.node(name)
+	h.metrics.RLock()
+	defer h.metrics.RUnlock()
+	return n.status.Accel
 }
 
 // 节点预算与全局租期一起保存，一次修改只写一次数据库。
@@ -101,7 +118,7 @@ func (h *Hub) loadSettings() error {
 		h.lease = *cfg.Lease
 	}
 	for name, n := range h.nodes {
-		n.status.nodeLimits = cfg.Nodes[name].resolve(n.defaults)
+		n.apply(cfg.Nodes[name])
 		if err := n.status.nodeLimits.validate(); err != nil {
 			return fmt.Errorf("节点 %s，%w", name, err)
 		}
@@ -119,11 +136,6 @@ func (h *Hub) nodeSettings(w http.ResponseWriter, r *http.Request) {
 		send(w, nil, denied)
 		return
 	}
-	n := h.node(r.PathValue("node"))
-	if n == nil {
-		send(w, nil, errors.New("未配置指定的宿主机"))
-		return
-	}
 	var patch []byte
 	if r.Method == http.MethodPatch {
 		body, err := io.ReadAll(r.Body)
@@ -132,20 +144,26 @@ func (h *Hub) nodeSettings(w http.ResponseWriter, r *http.Request) {
 			send(w, nil, errors.New("请提交包含调度参数的 JSON 对象"))
 			return
 		}
+		h.change.Lock()
+		defer h.change.Unlock()
 	}
+	n := h.node(r.PathValue("node"))
+	if n == nil {
+		send(w, nil, errors.New("未配置指定的宿主机"))
+		return
+	}
+	h.metrics.RLock()
 	defaults := struct {
 		nodeLimits
-		Lease int `json:"default_lease_minutes"`
-	}{n.defaults, h.leaseDefault}
+		Lease int    `json:"default_lease_minutes"`
+		Accel string `json:"accel"`
+	}{n.defaults, h.leaseDefault, n.defaultAccel}
+	h.metrics.RUnlock()
 	fields, err := h.settingsFor(r.Context(), n, patch)
 	send(w, map[string]any{"defaults": defaults, "overrides": fields}, err)
 }
 
 func (h *Hub) settingsFor(ctx context.Context, n *node, patch []byte) (schedulingFields, error) {
-	if patch != nil {
-		h.change.Lock()
-		defer h.change.Unlock()
-	}
 	cfg, err := h.readSettings()
 	if err != nil {
 		return schedulingFields{}, err
@@ -162,8 +180,10 @@ func (h *Hub) settingsFor(ctx context.Context, n *node, patch []byte) (schedulin
 	if err := dec.Decode(&fields); err != nil {
 		return fields, errors.New("请核对调度参数，内存、台数和租期需要填写整数")
 	}
-	current := fields.resolve(n.defaults)
-	if err := current.validate(); err != nil {
+	if fields.Accel != nil && *fields.Accel != "kvm" && *fields.Accel != "tcg" {
+		return fields, errors.New("虚拟机加速方式应为 kvm 或 tcg")
+	}
+	if err := fields.resolve(n.defaults).validate(); err != nil {
 		return fields, err
 	}
 	lease := h.leaseDefault
@@ -189,7 +209,7 @@ func (h *Hub) settingsFor(ctx context.Context, n *node, patch []byte) (schedulin
 
 	// 保存成功后再发布。分配流程与此处共用 change 锁，采样和状态读取使用 metrics 锁。
 	h.metrics.Lock()
-	n.status.nodeLimits = current
+	n.apply(fields.nodeOverrides)
 	h.lease = lease
 	h.metrics.Unlock()
 	h.record(Event{At: time.Now(), Name: name, Node: name, Source: actor(ctx).Name, Action: "更新调度设置"})

@@ -8,19 +8,29 @@
 
 ## 先跑起来
 
-准备 Linux x86-64 主机、支持 API v1.44 的 Docker Engine 和 Docker Compose 2.24 或以上版本。首次部署只需在空目录下载 [compose.yaml](compose.yaml)。已有仓库时从项目根目录直接执行 `docker compose up -d`。
+准备 Linux x86-64 主机、支持 API v1.44 的 Docker Engine 和 Docker Compose 2.24 或以上版本。首次部署时在空目录下载 [compose.yaml](compose.yaml)。已有仓库时跳过下载，在项目根目录操作。
 
 ```sh
 curl -fL https://raw.githubusercontent.com/kkqy/devhub/master/compose.yaml -o compose.yaml
+```
+
+在同目录创建 `.env`，填写唯一管理员的用户名和密码。请在启动前填好示例中留空的密码。也可以从终端导出这两个环境变量。完整示例见 [.env.example](.env.example)。
+
+```dotenv
+DEVHUB_ADMIN_USERNAME=admin
+DEVHUB_ADMIN_PASSWORD=
+```
+
+启动中心服务。
+
+```sh
 docker compose up -d
 docker compose ps
 ```
 
 Compose 从 GHCR 拉取 `ghcr.io/kkqy/devhub` 和 `ghcr.io/kkqy/devhub-runtime`，部署机无需安装 Go 或检出源码。若镜像需要授权，请先[登录 GHCR](docs/operations.md#部署镜像)。默认使用 `latest`，可以用 `DEVHUB_VERSION` 固定两个镜像的版本。
 
-**默认只监听本机，未配置令牌时访问者可进行管理操作。** 接入反代前，在 `compose.yaml` 同目录创建 `.env`，按[带注释的配置示例](.env.example)设置 `DEVHUB_TOKEN` 或项目账号，再执行 `docker compose up -d`。已有部署见[升级说明](docs/operations.md#升级)。
-
-打开 [本机控制台](http://127.0.0.1:8080/)，点「创建环境」，选「Linux 开发环境」。默认使用 `ubuntu:24.04`，第一次使用时会拉取本机没有的镜像。等机器详情显示 Worker 已连接，就可以从 Agent 执行命令。只运行容器时无需 KVM 和虚拟机磁盘。
+打开 [本机控制台](http://127.0.0.1:8080/)，用管理员账号登录。点「创建环境」，选「Linux 开发环境」。默认使用 `ubuntu:24.04`，第一次使用时会拉取本机没有的镜像。等机器详情显示 Worker 已连接，就可以从 Agent 执行命令。只运行容器时无需 KVM 和虚拟机磁盘。
 
 | 用途 | 地址 |
 | --- | --- |
@@ -32,9 +42,17 @@ Compose 从 GHCR 拉取 `ghcr.io/kkqy/devhub` 和 `ghcr.io/kkqy/devhub-runtime`�
 
 `/healthz` 只说明入口进程在运行。排查引擎或运行服务连接时查看总览提示，或执行 `docker compose logs devhub runtime`。
 
+### 系统设置
+
+管理员从侧栏进入「系统设置」。在「宿主机与调度」添加和编辑节点、调整内存预算、并发虚拟机上限、加速方式及默认租期。在「访问管理」为每个 Agent 选择项目和角色，创建账号并复制一次性显示的访问令牌。修改保存到 `./data`，无需重启。已有部署请先看[升级说明](docs/operations.md#升级)。
+
+![宿主机调度和项目账号管理](docs/scheduling.png)
+
+控制台根据窗口大小布局，表格、表单和列表各自滚动。总览可展开实例列表。窄屏上通过顶部选项切换概况和列表，系统设置也可以分栏切换。
+
 ### 只预览管理界面
 
-在项目根目录运行已编译的 `./dist/devhub demo`，或使用 Go 1.25 及以上版本执行 `go run . demo`，打开同一地址。演示用内存数据，不连接 Docker。可体验创建、启停、筛选和释放，可以预览镜像中心，但无法实际下载或制作镜像、执行命令、传文件和操作桌面。退出即清空演示数据。若已有服务占用端口，可用 `DEVHUB_LISTEN=127.0.0.1:8090 go run . demo`。
+在项目根目录运行已编译的 `./dist/devhub demo`，或使用 Go 1.25 及以上版本执行 `go run . demo`，打开同一地址。演示用内存数据，不连接 Docker。未设置认证变量时可直接进入后台，体验系统设置、创建、启停、筛选和释放。新增宿主机只使用模拟数据。可以预览镜像中心，但无法实际下载或制作镜像、执行命令、传文件和操作桌面。退出即清空演示数据。若已有服务占用端口，可用 `DEVHUB_LISTEN=127.0.0.1:8090 go run . demo`。
 
 ## 选择测试环境
 
@@ -50,11 +68,11 @@ Compose 从 GHCR 拉取 `ghcr.io/kkqy/devhub` 和 `ghcr.io/kkqy/devhub-runtime`�
 - 需要复现时先停止整套环境，再保存快照。可在原节点创建独立副本，也可以选择覆盖并启动原环境。快照保留容器文件、匿名数据卷和虚拟机磁盘，不保留进程内存。
 - 可以在 Web 创建自定义组合，或为现有环境追加机器。需要独立内核的 Linux 测试可选择 `vm` 和 `linux`。管理员可在「环境模板」编辑、导入、导出 YAML，保存后立即生效。若要直接管理 YAML 文件，先[启用本地模板目录](docs/operations.md#本地模板目录)。现有环境保留申请时的机器配置。
 - 开发容器默认注入 Linux Worker，工作目录为 `/workspace`，执行命令需要镜像提供 `/bin/sh`。可用 `command: ["/bin/sh", "-c", "…"]` 同时启动主程序，主程序退出会结束容器。`native: true` 保留镜像原有入口，适合 Redis 等配套服务，只提供实例操作和 Docker 日志。
-- 虚拟机默认使用 `/dev/kvm`。没有硬件加速时可在 `.env` 中设置 `DEVHUB_VM_ACCEL=tcg`，执行 `docker compose up -d` 让新配置生效。软件模拟下安装、启动和运行都会慢很多。
+- 虚拟机默认使用 `/dev/kvm`。没有硬件加速时，在「系统设置 → 宿主机与调度」为对应主机选择「软件模拟 · TCG」并保存。新建的虚拟机和基盘制作机会使用该设置。软件模拟下安装、启动和运行都会慢很多。
 
 ## 第一次使用 Windows 桌面
 
-1. 进入「镜像中心」，点「制作基盘」。可以选微软提供的 Windows 11 企业版或企业版 LTSC 评估 ISO，也可上传原版 ISO 或把它放到宿主机的 `images/` 目录后刷新。仓库没有附带 Windows。
+1. 进入「镜像中心」，点「制作 Windows 基盘」。可以选微软提供的 Windows 11 企业版或企业版 LTSC 评估 ISO，也可上传原版 ISO 或把它放到宿主机的 `images/` 目录后刷新。仓库没有附带 Windows。
 2. 使用默认联调模板时保留文件名 `windows.qcow2`。选择微软评估版时，可勾选「联网激活评估版」，默认关闭。想装自己的软件时，勾选「保存前暂停」。
 3. 确认适用的许可后开始制作。微软下载中断后，点「继续下载」恢复。DevHub 为每个基盘生成测试密码，离线安装 Windows 和 Worker，再联网启动并验证桌面。若选择了预装，或联网激活未成功，任务会暂停。进入桌面处理后点「验证并保存」。
 4. 在基盘右侧点「创建环境」，或者选「跨平台联调」模板。后续任务从基盘创建独立的差分盘。若基盘还没就绪，申请会先返回缺少的文件名，不会预先分配其他资源。
@@ -63,14 +81,15 @@ Compose 从 GHCR 拉取 `ghcr.io/kkqy/devhub` 和 `ghcr.io/kkqy/devhub-runtime`�
 
 ## 接入 Agent
 
-在控制台「MCP 接入」页可以复制当前地址和配置。支持 HTTP 类型的客户端可以参考以下写法。启用令牌时需要加 `Authorization: Bearer <令牌>` 请求头。
+在「系统设置 → 访问管理」新建角色为 Agent 的项目账号。在「MCP 接入」页复制当前地址和配置。将占位符换成该账号的令牌，管理员密码仅用于后台登录。
 
 ```json
 {
   "mcpServers": {
     "devhub": {
       "type": "http",
-      "url": "http://127.0.0.1:8080/mcp"
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": { "Authorization": "Bearer <项目访问令牌>" }
     }
   }
 }
@@ -88,12 +107,12 @@ go build -o dist/devhubctl ./cmd/devhubctl
 docker build --target cli --output type=local,dest=dist .
 ```
 
-在项目目录执行 `dist/devhubctl diff 环境ID/server . /workspace` 预览差异，确认后改用 `sync`。默认排除 `.git`、`.env`、`.env.*`、`.tmp`、`node_modules`，不会读取 `.gitignore`。可用 `-exclude 'dist,images,data'` 排除其他内容。
+将项目访问令牌放在开发机的 `DEVHUB_TOKEN` 环境变量中。在项目目录执行 `dist/devhubctl diff 环境ID/server . /workspace` 预览差异，确认后改用 `sync`。默认排除 `.git`、`.env`、`.env.*`、`.tmp`、`node_modules`，不会读取 `.gitignore`。可用 `-exclude 'dist,images,data'` 排除其他内容。
 
 ## 访问和部署
 
 - `DEVHUB_BIND` 默认是 `127.0.0.1:8080`。应用只提供 HTTP。将 Nginx 或 Caddy 的独立域名根路径指向这个入口，由反代处理证书。请转发 `Authorization` 和 MCP 请求头，并根据上传文件大小及最长命令耗时设置代理的请求体限制和超时。反代若在另一个容器中，需让它能访问 DevHub 的容器网络地址或宿主机监听地址。
-- 仅当 `DEVHUB_TOKEN` 和 `DEVHUB_ACCOUNTS` 都未配置有效账号时，入口允许匿名管理员。`DEVHUB_TOKEN` 是共享管理员令牌。可用 `DEVHUB_ACCOUNTS` 给每个 Agent 独立令牌和项目范围，另有项目操作员和只读角色。`/api/*` 和 `/mcp` 共用 Bearer 令牌，Web 登录令牌保存在当前标签页的 `sessionStorage` 中。静态登录页和 `/healthz` 可匿名访问。修改 `.env` 后执行 `docker compose up -d`。
+- 管理员用户名和密码只从环境变量读取。修改 `.env` 后执行 `docker compose up -d`。可通过 `DEVHUB_TOKEN` 为同一管理员配置独立的 API 令牌。项目账号只有 Agent、项目运维、只读三种角色。登录页和 `/healthz` 可直接打开，Web、API 与 MCP 共用权限控制。详见[访问权限](docs/operations.md#访问权限)。
 - 使用同一令牌的 Agent 会共享身份和权限。任务隔离用于避免并行测试互相干扰，适用于互相信任的开发团队。普通 Docker 容器共享宿主机内核，任务默认可出网。请将管理入口和有 Docker 套接字权限的运行服务放在可信范围内。参见 [Docker daemon 权限说明](https://docs.docker.com/engine/security/)。
 - 其他 Docker 容器只显示基础信息与资源用量。启停、删除、读日志、文件和命令操作都只针对数据库记录和 Docker 标签一致的 DevHub 机器。Web 会在重置、释放、移除机器、放弃制作任务和删除镜像文件前列出清除范围，要求确认。MCP 和 HTTP API 收到明确的清除命令后直接执行。
 
@@ -105,10 +124,10 @@ docker build --target cli --output type=local,dest=dist .
 浏览器 / AI Agent
        │ HTTP
        ▼
-   devhub      Web · 令牌校验 · API 与 MCP 转发
+   devhub      Web · API 与 MCP 转发
        │ Unix 套接字
        ▼
-   runtime     调度 · 环境管理 · MCP 工具 · SQLite · 指标采集
+   runtime     身份和权限校验 · 调度 · 环境管理 · MCP 工具 · SQLite · 指标采集
        ├─ HTTP ─ 其他宿主机上的 node ─ 该节点的 Docker Engine（可选）
        │ 本机 Docker Engine
        ├─ 任务 A 网络 ─ server 容器 · client 容器内的 QEMU/KVM
@@ -125,7 +144,7 @@ Compose 部署的两个常驻服务中，仅 `runtime` 挂载 Docker 套接字�
 | 重置环境 | 保留环境 ID，按照当前配置重建网络和全部机器，原实例 ID 和测试数据失效 |
 | 释放环境 | 删除该环境的机器、匿名卷、差分盘和专属网络，保留缓存镜像和基盘 |
 
-Compose 的目录均相对于部署文件，管理服务不创建 Docker 数据卷。`run/` 只存放入口与运行服务间的 Unix 套接字，无需备份。`data/devhub.db` 保存调度设置、分配记录、操作历史、制作任务和测试账号密码。`images/` 保存安装介质、未完成的下载、制作中的磁盘、已发布的基盘及其固件状态。备份时还要考虑各节点的 Docker 镜像、机器可写层和卷，限制备份读取权限。管理页面显示最近 200 条操作，约每 5 秒采集一次指标，内存中保留约 1 小时的趋势。实例 CPU 的 100% 表示使用一个核心，虚拟机指标包含 QEMU 的开销。数据磁盘显示运行服务工作目录所在文件系统的占用。
+Compose 的目录均相对于部署文件，管理服务不创建 Docker 数据卷。`run/` 只存放入口与运行服务间的 Unix 套接字，无需备份。`data/devhub.db` 保存调度设置、节点连接令牌、项目令牌摘要、分配记录、操作历史、制作任务和测试账号密码。`images/` 保存安装介质、未完成的下载、制作中的磁盘、已发布的基盘及其固件状态。备份时还要考虑各节点的 Docker 镜像、机器可写层和卷，限制备份读取权限。管理页面显示最近 200 条操作，约每 5 秒采集一次指标，内存中保留约 1 小时的趋势。实例 CPU 的 100% 表示使用一个核心，虚拟机指标包含 QEMU 的开销。数据磁盘显示运行服务工作目录所在文件系统的占用。
 
 `docker compose down` 只停止并移除管理服务，不回收动态创建的测试机器。卸载前请先释放环境并结束制作任务。保留 `data/`、`images/` 目录及 Docker 资源即可在服务重启后继续管理。启动时若发现中断的操作，控制台会显示失败原因，可检查后重置或释放。
 
@@ -137,7 +156,7 @@ Compose 的目录均相对于部署文件，管理服务不创建 Docker 数据�
 go test -race . ./internal/hub ./internal/workspace ./internal/winimage ./cmd/...
 go vet . ./internal/hub ./internal/workspace ./internal/winimage ./cmd/...
 GOOS=windows GOARCH=amd64 go vet ./cmd/worker
-docker compose config --quiet
+DEVHUB_ADMIN_USERNAME=check DEVHUB_ADMIN_PASSWORD=check docker compose config --quiet
 DEVHUB_NODE_TOKEN=check docker compose -f compose.node.yaml config --quiet
 ```
 
@@ -146,7 +165,7 @@ DEVHUB_NODE_TOKEN=check docker compose -f compose.node.yaml config --quiet
 ```sh
 export DEVHUB_TEST_URL=http://127.0.0.1:8080
 export DEVHUB_TEST_IMAGE=alpine/socat:latest
-# 若启用了令牌，请另外设置 DEVHUB_TEST_TOKEN
+# 将 DEVHUB_TEST_TOKEN 设置为测试账号的访问令牌
 go test -tags=integration -count=1 -v ./tests -run TestAgentIsolation
 ```
 

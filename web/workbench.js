@@ -63,11 +63,11 @@ export function fleet() {
   return `<div class="fleet">
     ${
       warnings.length
-        ? `<div class="capacity-note">${icon('AlertTriangle', 18)}
+        ? `<div class="capacity-note" data-scroll="alerts">${icon('AlertTriangle', 18)}
       <div>${warnings.map((v) => `<p>${esc(v)}</p>`).join('')}</div></div>`
         : ''
     }
-    <div class="fleet-grid">${d.nodes
+    <div class="fleet-grid" data-scroll="nodes">${d.nodes
       .map((n) => {
         const host = n.host
         const resources = [
@@ -98,28 +98,36 @@ export function fleet() {
         </section>`
       })
       .join('')}</div>
-    <section class="panel wb-list"><div class="line"><h2>资源队列</h2><small>新环境默认租期 · ${leaseTime(d.default_lease_minutes)}</small></div>
+    <section class="panel wb-list"><div class="line"><h2>资源队列</h2><small>新环境默认租期 · ${leaseTime(d.default_lease_minutes)}</small></div><div class="queue-list" data-scroll="queue">
       ${
         queued.length + builds.length
           ? [
-              ...queued.map((e) => [e.created, pending(e.name, e.queue_reason, e.created, 'env', e.id)]),
-              ...builds.map((j) => [j.created, pending(j.name, j.problem, j.created, 'images', '')]),
+              ...queued.map((e) => [
+                e.created,
+                pending(e.name, e.queue_reason, e.created, 'env', e.id),
+              ]),
+              ...builds.map((j) => [
+                j.created,
+                pending(j.name, j.problem, j.created, 'images', ''),
+              ]),
             ]
               .sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]))
               .map((x) => x[1])
               .join('')
           : `<div class="queue-empty">${icon('CheckCircle2', 18)}目前没有等待分配的任务</div>`
       }
-    </section>
+    </div></section>
   </div>`
 }
 export function snapshotsPage() {
   const list = ui.data.snapshots
   if (!list.length)
-    return `<section class="panel">${empty('FileClock', '还没有环境快照', '先停止整套环境，在环境详情中选择「保存快照」。', '<button class="link" data-act="environments">查看环境</button>')}</section>`
-  return `<div class="template-grid">${list
+    return `<section class="panel" data-scroll="snapshots">${empty('FileClock', '还没有环境快照', '先停止整套环境，在环境详情中选择「保存快照」。', '<button class="link" data-act="environments">查看环境</button>')}</section>`
+  return `<div class="template-grid" data-scroll="snapshots">${list
     .map((s) => {
-      const parents = ui.data.environments.filter((e) => e.snapshot === s.id || e.restoring === s.id)
+      const parents = ui.data.environments.filter(
+        (e) => e.snapshot === s.id || e.restoring === s.id,
+      )
       const ok = s.stage === 'ready',
         busy = s.stage === 'saving'
       return `<section class="panel template">
@@ -198,70 +206,6 @@ async function showFiles(id, path) {
         })
         .join('') || '<p class="muted">目录为空</p>'
 }
-async function schedulingForm(id) {
-  const { defaults, overrides } = await api(`nodes/${encodeURIComponent(id)}/settings`)
-  const field = (name, title, unit, hint, min = 0, max = 2147483647) => {
-    const value = overrides[name] ?? defaults[name]
-    return `<div class="policy-field">
-      <label for="set-${name}">${title}</label>
-      <div class="policy-value"><input id="set-${name}" name="${name}" type="number" required min="${min}" max="${max}"
-        step="${name === 'pressure_percent' ? 'any' : 1}" value="${value}" data-base="${defaults[name]}"
-        aria-describedby="unit-${name} hint-${name}" ${name === 'reserve_mib' ? 'autofocus' : ''}><span id="unit-${name}">${unit}</span></div>
-      <div class="policy-info">
-        <small id="hint-${name}">${hint}</small>
-        <button type="button" class="link" title="默认值为 ${defaults[name]} ${unit}" aria-label="恢复${title}默认值">恢复默认</button>
-      </div>
-    </div>`
-  }
-  formDialog(
-    '调度设置',
-    inputID(id) +
-      `
-     <h3>${icon('Server', 17)}${esc(id)}</h3>
-     ${field('reserve_mib', '系统预留内存', 'MiB', '<span id="reserve-hint"></span>')}
-     ${field('max_vms', '并发虚拟机上限', '台', '含基盘制作机。设为 0 时暂停分配虚拟机。')}
-     ${field('pressure_percent', '内存压力阈值', '%', '最近 10 秒因内存不足而停顿的时间占比达到阈值时，暂停新增分配。', 0.01, 100)}
-     <h3>${icon('Clock', 17)}所有宿主机</h3>
-     ${field('default_lease_minutes', '新环境默认租期', '分钟', '<span id="lease-hint"></span>', 0, 525600)}
-     <p class="muted">${ui.data.demo ? '演示设置仅本次运行有效。' : ''}保存后立即生效，运行中的机器和已有租约保持不变。</p>`,
-    '保存设置',
-    'wb-settings',
-  )
-  const form = $('wb-settings')
-  const submit = form.querySelector('[type=submit]')
-  for (const input of form.querySelectorAll('input[type=number]')) {
-    const reset = input.closest('.policy-field').querySelector('button')
-    const base = defaults[input.name]
-    const custom = Object.hasOwn(overrides, input.name)
-    const update = (restore = false) => {
-      const value = input.valueAsNumber
-      const changed = value !== Number(input.defaultValue) || (restore && custom)
-      input.toggleAttribute('data-changed', changed)
-      reset.hidden = value === base && (!custom || changed)
-      submit.disabled = !form.querySelector('[data-changed]')
-      if (input.name === 'reserve_mib')
-        $('reserve-hint').textContent = !input.validity.valid
-          ? '请填写非负整数。'
-          : value
-            ? `为系统和其他程序保留 ${size(value)}。`
-            : '不额外预留系统内存。'
-      if (input.name === 'default_lease_minutes')
-        $('lease-hint').textContent = !input.validity.valid
-          ? '请填写 0 到 525600 之间的整数。'
-          : value
-            ? `分配后计时 ${leaseTime(value)}，设为 0 时不限时。`
-            : '新环境默认不限时。'
-    }
-    reset.onclick = () => {
-      input.value = base
-      input.focus()
-      update(true)
-    }
-    input.oninput = () => update()
-    update()
-  }
-}
-
 function report(title, html) {
   const dialog = $('dialog')
   dialog.innerHTML = `<div class="dialog-top"><h2 id="dialog-title">${esc(title)}</h2>${button('dismiss', 'X', '关闭')}</div>
@@ -277,12 +221,17 @@ export async function workAction(action, el) {
   const invoke = (op, json = {}) => api(`machines/${id}/invoke/${op}`, { method: 'POST', json })
   switch (action) {
     case 'settings':
-      return schedulingForm(id)
+      ui.settingsNode = id
+      ui.settingsTab = 'hosts'
+      location.hash = 'settings'
+      return
     case 'lease':
       return formDialog('管理租约', inputID(id) + target + leaseFields(e), '更新租约', 'wb-lease')
     case 'ready': {
       const result = await api(`environments/${id}/ready?desktop=true`)
-      const msg = result.ready ? '全部机器和已配置的服务已就绪' : result.reason || '正在等待机器就绪'
+      const msg = result.ready
+        ? '全部机器和已配置的服务已就绪'
+        : result.reason || '正在等待机器就绪'
       return report('就绪检查 · ' + e.name, `<p role="status">${esc(msg)}</p>`)
     }
     case 'save':
@@ -357,7 +306,10 @@ export async function workAction(action, el) {
       return
     }
     case 'yaml':
-      return download(await api('templates/' + encodeURIComponent(id), { binary: true }), id + '.yaml')
+      return download(
+        await api('templates/' + encodeURIComponent(id), { binary: true }),
+        id + '.yaml',
+      )
     case 'console':
       return openConsole({ name: label(m), id }, true)
     case 'version': {
@@ -496,18 +448,6 @@ export async function submitWork(form) {
   const post = (path, json = {}) => api(path, { method: 'POST', json })
   let page, message
   switch (form.id) {
-    case 'wb-settings': {
-      const changes = {}
-      for (const input of form.querySelectorAll('[data-changed]')) {
-        const value = input.valueAsNumber
-        changes[input.name] = value === Number(input.dataset.base) ? null : value
-      }
-      if (Object.keys(changes).length) {
-        await api(`nodes/${encodeURIComponent(id)}/settings`, { method: 'PATCH', json: changes })
-        message = '调度设置已生效'
-      }
-      break
-    }
     case 'wb-lease':
       await post(`environments/${id}/renew`, { minutes: lease.lease_minutes, pinned: lease.pinned })
       message = '已更新租约'

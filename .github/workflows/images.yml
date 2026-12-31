@@ -90,8 +90,14 @@ jobs:
           DEVHUB_VERSION: sha-${{ github.sha }}
         shell: bash
         run: |
+          export DEVHUB_ADMIN_USERNAME=ci
+          DEVHUB_ADMIN_PASSWORD=$(openssl rand -hex 24)
+          export DEVHUB_ADMIN_PASSWORD
           trap 'docker compose down' EXIT
           docker compose up -d --pull always
-          curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/api/state |
-            jq -e '.error == null and any(.templates[]; .id == "linux") and any(.nodes[]; .name == "local")'
+          api=http://127.0.0.1:8080/api
+          credentials=$(jq -cn '{username: env.DEVHUB_ADMIN_USERNAME, password: env.DEVHUB_ADMIN_PASSWORD}')
+          session=$(curl -fsS --retry 10 --retry-all-errors --retry-delay 1 --json "$credentials" "$api/session" | jq -er .token)
+          curl -fsS -H "Authorization: Bearer $session" "$api/state" |
+            jq -e '.user.role == "admin" and .error == null and any(.templates[]; .id == "linux") and any(.nodes[]; .name == "local")'
           docker compose exec -T runtime /devhub backup

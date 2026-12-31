@@ -220,7 +220,11 @@ func (h *Hub) spawn(ctx context.Context, e *Environment, i int) error {
 	if a.Restored {
 		id, err = h.spawnSnapshot(ctx, *e, *a)
 	} else {
-		id, err = n.Create(ctx, e.ID, a.Spec)
+		spec := a.Spec
+		if spec.Kind == "vm" {
+			spec.accel = h.acceleration(e.Node)
+		}
+		id, err = n.Create(ctx, e.ID, spec)
 	}
 	a.ID = id
 	if saveErr := h.save(*e); saveErr != nil {

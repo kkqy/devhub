@@ -1,6 +1,6 @@
 # 用 MCP 完成一次联调
 
-在客户端配置 Streamable HTTP 地址 `http://127.0.0.1:8080/mcp`，远程部署时换成反向代理的地址。若分配了访问令牌，随请求发送 `Authorization: Bearer <令牌>`。Web 和 MCP 使用同一套环境记录。
+在客户端配置 Streamable HTTP 地址 `http://127.0.0.1:8080/mcp`，远程部署时换成反向代理的地址。让管理员在「系统设置 → 访问管理」为当前 Agent 新建独立的项目账号，复制创建后显示的令牌。每次请求携带 `Authorization: Bearer <项目访问令牌>`。Web 和 MCP 使用同一套环境记录。
 
 以下 JSON 是传给对应工具的参数。将示例中的 `env-abc` 替换为本次分配返回的 `id`。每个任务只申请一次，重连或继续测试时复用原 ID。
 
@@ -46,7 +46,7 @@
 
 ## 2. 传入待测文件
 
-项目已在开发机上时，在本地运行 [devhubctl](../README.md#接入-agent)。它通过 HTTP 直传数据，适合项目目录、压缩包或大文件。`DEVHUB_URL` 填服务根地址，令牌从环境变量 `DEVHUB_TOKEN` 读取。
+项目已在开发机上时，在本地运行 [devhubctl](../README.md#接入-agent)。它通过 HTTP 直传数据，适合项目目录、压缩包或大文件。`DEVHUB_URL` 填服务根地址，开发机的环境变量 `DEVHUB_TOKEN` 填分配给这个 Agent 的项目令牌。
 
 ```sh
 export DEVHUB_URL=http://127.0.0.1:8080
@@ -77,7 +77,7 @@ devhubctl collect env-abc/server /workspace ./results.zip logs reports/junit.xml
 export HUB=http://127.0.0.1:8080
 export SERVER_ID=替换成服务端实例ID
 export CLIENT_ID=替换成桌面实例ID
-# 在当前终端设置 DEVHUB_TOKEN，未启用令牌时可省略 -H 参数
+# 在当前终端将 DEVHUB_TOKEN 设为项目账号的访问令牌
 curl -fS -H "Authorization: Bearer $DEVHUB_TOKEN" \
   --upload-file ./server "$HUB/api/machines/$SERVER_ID/file?path=%2Fworkspace%2Fserver"
 curl -fS -H "Authorization: Bearer $DEVHUB_TOKEN" \

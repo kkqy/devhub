@@ -13,6 +13,7 @@ import {
   frame,
   chrome,
   dashboard,
+  pageTabs,
   points,
   chart,
   toolbar,
@@ -36,8 +37,13 @@ import {
 import { imagePage, imageAction, changeSource, submitImageForm } from './images.js'
 
 import { fleet, snapshotsPage, workAction, submitWork } from './workbench.js'
+import { settings, settingsAction, submitSettings, selectHost } from './settings.js'
 const $ = (id) => document.getElementById(id)
-let timer, pending, toastTimer, noticeIndex
+let timer,
+  pending,
+  toastTimer,
+  noticeIndex,
+  passwordLogin = false
 document.documentElement.dataset.theme = ui.theme
 
 export function toast(msg, bad = false) {
@@ -57,10 +63,12 @@ export async function api(path, options = {}) {
     delete options.json
   }
   const res = await fetch('./api/' + path, { ...options, headers })
-  if (res.status === 401) {
+  if (res.status === 401 && path !== 'session') {
+    if (token !== sessionStorage.getItem('devhub-token')) throw new Error('登录状态已更新')
     sessionStorage.removeItem('devhub-token')
-    login('访问令牌无效，请重新输入。')
-    throw new Error('需要访问令牌')
+    passwordLogin = !!(await res.json()).password_login
+    login('访问令牌无效，请重新输入。', !!$('login-form') || !passwordLogin)
+    throw new Error('请先登录')
   }
   if (!res.ok) {
     const info = await res.json().catch(() => ({}))
@@ -71,7 +79,8 @@ export async function api(path, options = {}) {
   return res.json()
 }
 
-function login(message = '') {
+function login(message = '', byToken = !passwordLogin) {
+  document.title = '登录 · DevHub'
   const showError = !!$('login-form')
   clearTimeout(timer)
   ui.data = null
@@ -80,17 +89,24 @@ function login(message = '') {
   $('dialog').close()
   hideMenu()
   $('app').innerHTML = `<main class="login"><form id="login-form" class="panel">
-     <img src="./logo.svg" width="46" height="46" alt=""><h1>登录 DevHub</h1>
-     <label>访问令牌<input type="password" name="token" placeholder="输入访问令牌" required autocomplete="current-password"></label>
-     <div class="form-error" role="alert">${showError ? esc(message) : ''}</div>
-     <button class="primary" type="submit">进入控制台</button>
+    <img src="./logo.svg" width="44" height="44" alt=""><h1>登录 DevHub</h1>
+    ${
+      byToken
+        ? '<label>访问令牌<input type="password" name="token" placeholder="输入访问令牌" required autocomplete="current-password"></label>'
+        : '<label>管理员用户名<input name="username" required autocomplete="username" autofocus></label><label>密码<input type="password" name="password" required autocomplete="current-password"></label>'
+    }
+    <div class="form-error" role="alert">${showError ? esc(message) : ''}</div>
+    <button class="primary" type="submit">进入控制台</button>
+    ${passwordLogin ? `<button class="link" type="button" data-act="login-method">${byToken ? '使用管理员账号登录' : '使用访问令牌登录'}</button>` : ''}
   </form></main>`
-  $('login-form').elements.token.focus()
+  $('login-form').querySelector('input').focus()
 }
 
 function route() {
   const page = location.hash.slice(1)
   ui.page = Object.hasOwn(pages, page) ? page : 'overview'
+  if (ui.page === 'settings' && ui.data?.user.role !== 'admin') ui.page = 'overview'
+  ui.listOnly = false
   ui.search = ui.filter = ui.kind = ''
   ui.pageNo = 1
   document.body.classList.remove('show-nav')
@@ -99,7 +115,20 @@ function route() {
   $('dialog').close()
   hideMenu()
   render(true)
-  window.scrollTo(0, 0)
+}
+
+// 轮询只更新组件里的数据，不改变用户正在查看的位置。
+function replaceContent(element, html, keepPosition) {
+  const positions = new Map()
+  if (keepPosition)
+    for (const item of element.querySelectorAll('[data-scroll]'))
+      positions.set(item.dataset.scroll, [item.scrollLeft, item.scrollTop])
+  element.innerHTML = html
+  if (positions.size)
+    for (const item of element.querySelectorAll('[data-scroll]')) {
+      const position = positions.get(item.dataset.scroll)
+      if (position) item.scrollTo(...position)
+    }
 }
 
 function render(full = false) {
@@ -107,11 +136,18 @@ function render(full = false) {
   if (!$('content')) $('app').innerHTML = frame()
   chrome()
   const page = ui.page
+  if (page === 'settings') {
+    if (full || !$('settings-host')) settings()
+    return
+  }
   if (['images', 'nodes', 'snapshots'].includes(page)) {
     const focused = $('content').querySelector('button:focus-visible')
     if (full || !focused || focused.dataset.act === 'wb-settings') {
-      $('content').innerHTML =
-        page === 'nodes' ? fleet() : page === 'snapshots' ? snapshotsPage() : imagePage()
+      replaceContent(
+        $('content'),
+        page === 'nodes' ? fleet() : page === 'snapshots' ? snapshotsPage() : imagePage(),
+        !full,
+      )
       if (focused?.dataset.act === 'wb-settings')
         $('content')
           .querySelector(`[data-act="wb-settings"][data-id="${focused.dataset.id}"]`)
@@ -128,21 +164,34 @@ function render(full = false) {
       (page === 'templates' &&
         !$('content').contains(document.activeElement?.closest('button:focus-visible')))
     )
-      $('content').innerHTML = page === 'templates' ? templates() : mcpPage()
+      replaceContent($('content'), page === 'templates' ? templates() : mcpPage(), !full)
     return
   }
   if (full || !$('rows')) {
+    const summary =
+      page === 'overview'
+        ? pageTabs(
+            'list-mode',
+            '总览内容',
+            { summary: '资源概况', list: '实例列表' },
+            ui.listOnly ? 'list' : 'summary',
+          ) + '<div id="dashboard"></div>'
+        : ''
     $('content').innerHTML =
-      `<div id="dashboard"></div><section class="panel list" id="instances">${toolbar()}<div id="rows"></div></section>`
+      `${summary}<section class="panel list" id="instances">${toolbar()}<div id="rows"></div></section>`
   }
   if (
     page === 'overview' &&
     !$('tooltip')?.matches(':not([hidden])') &&
     document.activeElement?.id !== 'range'
   ) {
-    $('dashboard').innerHTML = dashboard()
+    const region = $('dashboard')
+    const scroll = full ? 0 : region.scrollTop
+    region.innerHTML = dashboard()
+    region.scrollTop = scroll
   }
-  if (!ui.menu && !$('rows').contains(document.activeElement?.closest(':focus-visible'))) renderRows()
+  if (!ui.menu && !$('rows').contains(document.activeElement?.closest(':focus-visible')))
+    renderRows(!full)
   if (
     ui.detail &&
     ui.tab === 'info' &&
@@ -153,9 +202,12 @@ function render(full = false) {
   }
 }
 
-function renderRows() {
-  $('rows').innerHTML =
-    ui.page === 'environments' ? envRows() : ui.page === 'activity' ? eventRows() : machineRows()
+function renderRows(keep = false) {
+  replaceContent(
+    $('rows'),
+    ui.page === 'environments' ? envRows() : ui.page === 'activity' ? eventRows() : machineRows(),
+    keep,
+  )
 }
 
 function schedule() {
@@ -186,14 +238,23 @@ export async function refresh(manual = false) {
   pending = (async () => {
     try {
       const initial = !ui.data
+      const key = sessionStorage.getItem('devhub-token')
       const data = await api('state')
+      if (key !== sessionStorage.getItem('devhub-token')) return
       data.images.jobs ||= []
       data.images.disks ||= []
       data.images.media ||= []
       data.images.sources ||= []
+      const identityChanged =
+        !initial &&
+        (data.user.role !== ui.data?.user.role || data.user.project !== ui.data?.user.project)
       ui.data = data
-      if (initial) route()
-      else render()
+      if (identityChanged) $('app').replaceChildren()
+      if (initial || identityChanged) route()
+      else {
+        render()
+        if (manual && ui.page === 'settings') settings()
+      }
       const last = data.events[0]
       if (!initial && last && last.at !== noticeIndex && last.source === 'Web') {
         if (last.error) toast(last.error, true)
@@ -203,7 +264,7 @@ export async function refresh(manual = false) {
       if (manual && !data.error) toast('已刷新')
     } catch (e) {
       if ($('login-form')) {
-        if (e.message !== '需要访问令牌')
+        if (e.message !== '请先登录')
           $('login-form').querySelector('.form-error').textContent = e.message
         return
       }
@@ -268,7 +329,8 @@ export function operations(type, id) {
     if (e.machines.length > 1) list.push('delete')
     else list.push('release')
   } else {
-    if (e.phase === 'failed' && !e.network && !e.machines.some((a) => a.id)) list = ['retry', 'release']
+    if (e.phase === 'failed' && !e.network && !e.machines.some((a) => a.id))
+      list = ['retry', 'release']
     else {
       const stopped = e.machines.every((a) =>
         ['exited', 'created', 'stopped'].includes(machine(a.id)?.state),
@@ -314,6 +376,7 @@ function account(t) {
   openMenu(
     t,
     `<div class="profile">${icon('ShieldCheck')}${esc(ui.data.user.name)} · ${esc({ admin: '管理员', operator: '项目运维', agent: 'Agent', viewer: '只读' }[ui.data.user.role])}</div>
+ ${ui.data.user.role === 'admin' ? `<button data-act="settings">${icon('Settings')}系统设置</button>` : ''}
  <button data-act="host">${icon('Server')}主机详情</button>
  <button data-act="mcp">${icon('Plug')}MCP 接入</button>${logout}`,
   )
@@ -356,7 +419,13 @@ document.addEventListener('keydown', (e) => {
   }
 })
 window.addEventListener('resize', hideMenu)
-window.addEventListener('scroll', hideMenu, { passive: true })
+document.addEventListener(
+  'scroll',
+  (e) => {
+    if (ui.menu && !$('floating').contains(e.target)) hideMenu()
+  },
+  { passive: true, capture: true },
+)
 window.addEventListener('hashchange', route)
 document.addEventListener('visibilitychange', () =>
   document.hidden ? clearTimeout(timer) : ui.data && ui.delay && refresh(),
@@ -372,6 +441,9 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => {
   const { id, value } = e.target
   switch (id) {
+    case 'settings-node':
+      selectHost(value)
+      break
     case 'image-source':
       changeSource()
       break
@@ -402,14 +474,18 @@ document.addEventListener('change', (e) => {
 document.addEventListener('submit', async (e) => {
   e.preventDefault()
   const form = e.target
-  if (form.id === 'login-form') {
-    sessionStorage.setItem('devhub-token', form.elements.token.value.trim())
-    await refresh(true)
-    return
-  }
   const submit = form.querySelector('[type=submit]')
   if (submit) submit.disabled = true
   try {
+    if (form.id === 'login-form') {
+      const values = Object.fromEntries(new FormData(form))
+      const token =
+        values.token?.trim() || (await api('session', { method: 'POST', json: values })).token
+      sessionStorage.setItem('devhub-token', token)
+      await refresh()
+      return
+    }
+    if (form.id.startsWith('set-')) return await submitSettings(form)
     if (form.id.startsWith('wb-')) return await submitWork(form)
     if (form.id.startsWith('image-')) return await submitImageForm(form)
     if (form.id === 'transfer-form') return await runTransfer(form)
@@ -443,6 +519,11 @@ document.addEventListener('click', async (e) => {
   const { id, op } = t.dataset
   const action = t.dataset.act || t.dataset.row
   try {
+    if (t.closest('.page-tabs')) {
+      for (const item of t.parentElement.children)
+        item.setAttribute('aria-pressed', String(item === t))
+    }
+    if (action?.startsWith('set-')) return await settingsAction(action.slice(4), t)
     if (action?.startsWith('wb-')) return await workAction(action.slice(3), t)
     if (action?.startsWith('img')) return await imageAction(action, t)
     if (Object.hasOwn(pages, action)) {
@@ -451,6 +532,22 @@ document.addEventListener('click', async (e) => {
       return
     }
     switch (action) {
+      case 'skip':
+        e.preventDefault()
+        $('main')?.focus()
+        break
+      case 'login-method':
+        login('', !$('login-form').elements.token)
+        break
+      case 'list-mode':
+        ui.listOnly = id ? id === 'list' : !ui.listOnly
+        render(true)
+        if (e.detail === 0) {
+          document
+            .querySelector(id ? '.page-tabs [aria-pressed=true]' : '.list-label button')
+            ?.focus()
+        }
+        break
       case 'menu':
         if (innerWidth <= 860) document.body.classList.toggle('show-nav')
         else document.body.classList.toggle('compact')
@@ -468,10 +565,13 @@ document.addEventListener('click', async (e) => {
       case 'account':
         account(t)
         break
-      case 'logout':
+      case 'logout': {
+        const info = await api('session', { method: 'DELETE' })
         sessionStorage.removeItem('devhub-token')
+        passwordLogin = info.password_login
         login()
         break
+      }
       case 'notices':
         notices(t)
         break
@@ -498,8 +598,8 @@ document.addEventListener('click', async (e) => {
         ui.filter = id || ''
         ui.search = ui.kind = ''
         ui.pageNo = 1
+        ui.listOnly = true
         render(true)
-        $('instances').scrollIntoView({ block: 'start' })
         break
       case 'machine':
       case 'env':

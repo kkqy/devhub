@@ -29,15 +29,19 @@ type NodeStatus struct {
 }
 type node struct {
 	Engine
-	defaults nodeLimits
-	status   NodeStatus
-	samples  map[string]Sample
-	trends   map[string][]Point
-	sampling sync.Mutex
+	config        nodeConfig
+	defaultAccel  string
+	accelOverride *string
+	defaults      nodeLimits
+	status        NodeStatus
+	samples       map[string]Sample
+	trends        map[string][]Point
+	sampling      sync.Mutex
 }
 
 type inventory struct {
 	NodeStatus
+	source   *node
 	machines []Instance
 	vmIssue  string
 	// 已分配给每个环境的预算。重置、恢复和启动只检查增量。
@@ -60,16 +64,34 @@ func need(ms []Allocation) demand {
 	return d
 }
 
-func (h *Hub) node(name string) *node { return h.nodes[cmp.Or(name, localNode)] }
+func (h *Hub) node(name string) *node {
+	h.nodeMu.RLock()
+	defer h.nodeMu.RUnlock()
+	return h.nodes[cmp.Or(name, localNode)]
+}
 
-func (h *Hub) inspect(ctx context.Context, envs []Environment, jobs []ImageJob, names ...string) []inventory {
+// 一次采样或查询使用同一批节点，等待远端响应时不占用节点列表锁。
+func (h *Hub) nodeList(names ...string) []*node {
+	h.nodeMu.RLock()
+	defer h.nodeMu.RUnlock()
 	if len(names) == 0 {
 		names = h.order
 	}
-	results := make([]inventory, len(names))
+	nodes := make([]*node, 0, len(names))
+	for _, name := range names {
+		if n := h.nodes[name]; n != nil {
+			nodes = append(nodes, n)
+		}
+	}
+	return nodes
+}
+
+func (h *Hub) inspect(ctx context.Context, envs []Environment, jobs []ImageJob, names ...string) []inventory {
+	nodes := h.nodeList(names...)
+	results := make([]inventory, len(nodes))
 	var wg sync.WaitGroup
-	for i, name := range names {
-		n := h.node(name)
+	for i, n := range nodes {
+		name := n.status.Name
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 			defer cancel()
@@ -91,7 +113,7 @@ func (h *Hub) inspect(ctx context.Context, envs []Environment, jobs []ImageJob, 
 				m.Sample = n.samples[m.ID]
 			}
 			h.metrics.RUnlock()
-			row := inventory{NodeStatus: status, machines: machines, reserved: map[string]demand{}}
+			row := inventory{NodeStatus: status, source: n, machines: machines, reserved: map[string]demand{}}
 			if err != nil {
 				row.Issue = err.Error()
 			}
@@ -106,7 +128,7 @@ func (h *Hub) inspect(ctx context.Context, envs []Environment, jobs []ImageJob, 
 				row.Issue = "节点指标已过期"
 			}
 			if (local || remote) && row.Issue == "" && row.Accel != "tcg" && !row.Host.KVM {
-				row.vmIssue = fmt.Sprintf("节点 %s 未检测到 KVM，请启用 KVM 或配置 DEVHUB_VM_ACCEL=tcg", row.Name)
+				row.vmIssue = fmt.Sprintf("节点 %s 未检测到 KVM，请启用 KVM 或在调度设置中选择软件模拟", row.Name)
 			}
 			running := map[string]Instance{}
 			for _, m := range machines {

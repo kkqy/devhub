@@ -101,6 +101,7 @@ func (d *Docker) checkpoint(ctx context.Context, action string, in nodeRequest) 
 		if err := in.Spec.prepare(); err != nil {
 			return item, err
 		}
+		in.Spec.accel = in.Accel
 		id, err := d.createFrom(ctx, in.Env, in.Spec, item.Image)
 		if err != nil {
 			return item, err

@@ -1,9 +1,4 @@
 /* 节点容量和排队任务 */
-.sidebar nav {
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: #475873 transparent;
-}
 .capacity-note,
 .wb-line,
 .queue-empty,
@@ -33,17 +28,33 @@
   flex: none;
 }
 .fleet,
-.fleet-grid {
-  display: grid;
+.wb-list {
+  display: flex;
+  flex-direction: column;
   gap: var(--gap);
-  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+}
+.fleet .capacity-note {
+  max-height: 16dvh;
+  flex: none;
 }
 .fleet-grid {
+  flex: 1;
+  display: grid;
+  align-content: start;
+  gap: var(--gap);
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+}
+.wb-list {
+  max-height: 26dvh;
+}
+.wb-list > .line {
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .node-card,
 .wb-list {
-  padding: 22px;
+  padding: 16px 18px;
   min-width: 0;
 }
 .node-card > .line,
@@ -57,8 +68,7 @@
   flex-wrap: wrap;
 }
 .node-tools,
-.node-policy,
-#wb-settings h3 {
+.node-policy {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -71,61 +81,6 @@
   gap: 4px 16px;
   flex-wrap: wrap;
   font-variant-numeric: tabular-nums;
-}
-#dialog:has(#wb-settings) {
-  width: min(570px, 94vw);
-}
-#wb-settings h3 {
-  font-size: 14px;
-  gap: 8px;
-  overflow-wrap: anywhere;
-}
-#wb-settings h3 .ico {
-  color: var(--blue);
-}
-#wb-settings h3:first-of-type {
-  margin-top: 0;
-}
-#wb-settings h3:not(:first-of-type) {
-  border-top: 1px solid var(--line);
-  margin-top: 20px;
-  padding-top: 18px;
-}
-.policy-field {
-  display: grid;
-  align-items: center;
-  grid-template-columns: minmax(0, 1fr) 164px;
-  gap: 7px 18px;
-}
-.policy-info {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  line-height: 1.55;
-}
-.policy-info button {
-  flex: none;
-  font-size: 12px;
-}
-.policy-value {
-  grid-area: 1 / 2;
-  position: relative;
-}
-#wb-settings .policy-value input {
-  text-align: right;
-  padding-right: 43px;
-  font-variant-numeric: tabular-nums;
-}
-.policy-value span {
-  position: absolute;
-  right: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--muted);
-  pointer-events: none;
-  font-size: 12px;
 }
 .node-numbers {
   display: grid;
@@ -207,7 +162,7 @@
 }
 .queue-empty {
   justify-content: center;
-  padding: 30px 0 16px;
+  padding: 4px 0;
   color: var(--muted);
 }
 .queue-empty .ico {
@@ -215,8 +170,7 @@
 }
 .wb-line {
   border-top: 1px solid var(--line);
-  margin-top: 16px;
-  padding-top: 14px;
+  padding-block: 10px;
 }
 .wb-line > div {
   flex: 1;
@@ -360,6 +314,19 @@
 #vm-console .dialog-top .image-actions {
   max-width: 100%;
 }
+@media (max-height: 610px) {
+  .wb-list {
+    display: block;
+    overflow: auto;
+    padding-block: 9px;
+  }
+  .wb-list > .line {
+    margin-bottom: 8px;
+  }
+  .queue-list {
+    overflow: visible;
+  }
+}
 @media (max-width: 550px) {
   .node-tools {
     gap: 8px;
@@ -369,16 +336,6 @@
   }
   .node-policy {
     gap: 4px 12px;
-  }
-  .policy-field {
-    grid-template-columns: minmax(0, 1fr) 124px;
-    gap: 5px 8px;
-  }
-  .policy-info {
-    min-height: 32px;
-  }
-  .policy-info button {
-    min-height: 32px;
   }
   .wb-line > small {
     display: none;

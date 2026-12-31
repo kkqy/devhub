@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"image/png"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -39,7 +38,7 @@ func (d *Docker) launch(ctx context.Context, j ImageJob, verify bool) (string, e
 		"Labels": map[string]string{builderLabel: j.ID}, "HostConfig": host, "StopTimeout": 90,
 		"Healthcheck": map[string]any{"Test": []string{"CMD", "/devhub-worker", "ping"}, "Interval": 10 * time.Second, "Timeout": 5 * time.Second, "StartPeriod": 30 * time.Minute, "Retries": 3},
 	}
-	vmDevice(host, cfg)
+	vmDevice(host, cfg, j.Accel)
 	var result struct{ ID string }
 	if err := d.api(ctx, "POST", "/containers/create?name=devhub-"+j.ID, cfg, &result); err != nil {
 		return "", err
@@ -47,8 +46,8 @@ func (d *Docker) launch(ctx context.Context, j ImageJob, verify bool) (string, e
 	return result.ID, d.Action(ctx, result.ID, "start")
 }
 
-func vmDevice(host, cfg map[string]any) {
-	if os.Getenv("DEVHUB_VM_ACCEL") == "tcg" {
+func vmDevice(host, cfg map[string]any, accel string) {
+	if accel == "tcg" {
 		cfg["Env"] = []string{"DEVHUB_VM_ACCEL=tcg"}
 	} else {
 		host["Devices"] = []map[string]string{{"PathOnHost": "/dev/kvm", "PathInContainer": "/dev/kvm", "CgroupPermissions": "rw"}}

@@ -17,7 +17,7 @@ services:
     environment:
       DEVHUB_NODE_TOKEN: "${DEVHUB_NODE_TOKEN:?请设置节点专用令牌}"  # 中心访问本节点的专用令牌。
       DEVHUB_VM_IMAGE: *runtime_image  # 虚拟机使用已拉取的同版本运行镜像。
-      # DEVHUB_VM_ACCEL: "${DEVHUB_VM_ACCEL:-kvm}"  # 无 /dev/kvm 时设为 tcg 使用软件模拟。
+      # DEVHUB_VM_ACCEL: "${DEVHUB_VM_ACCEL:-kvm}"  # 默认加速方式，中心「系统设置」中可改为 tcg 软件模拟。
     volumes:
       - "${DEVHUB_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock"  # 连接节点的 Docker 引擎。
       - ./images:/images  # 节点本地基盘、固件和快照。

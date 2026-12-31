@@ -108,6 +108,7 @@ func (l *imageLibrary) runJob(ctx context.Context, j *ImageJob, p *imageProcess)
 		}
 		var err error
 		// 容器创建后先记录 ID，放弃任务时才能连同临时磁盘一起移除。
+		j.Accel = l.h.acceleration(localNode)
 		j.Container, err = l.runtime.launch(context.WithoutCancel(ctx), *j, false)
 		if err != nil {
 			return err
@@ -152,7 +153,7 @@ func (l *imageLibrary) runJob(ctx context.Context, j *ImageJob, p *imageProcess)
 			if j.Stage == "verifying" {
 				next = "saving"
 				if j.Activate {
-					err := l.waitForActivation(ctx, j.Container)
+					err := l.waitForActivation(ctx, j.Container, j.Accel)
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
@@ -192,6 +193,7 @@ func (l *imageLibrary) runJob(ctx context.Context, j *ImageJob, p *imageProcess)
 			if err := os.Remove(filepath.Join(work, "answer.iso")); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
+			j.Accel = l.h.acceleration(localNode)
 			j.Container, err = l.runtime.launch(context.WithoutCancel(ctx), *j, true)
 			if err != nil {
 				return err
@@ -204,9 +206,9 @@ func (l *imageLibrary) runJob(ctx context.Context, j *ImageJob, p *imageProcess)
 }
 
 // 一次性任务在联网登录时执行，Worker 能响应时 Windows 可能还在联系微软。
-func (l *imageLibrary) waitForActivation(ctx context.Context, id string) error {
+func (l *imageLibrary) waitForActivation(ctx context.Context, id, accel string) error {
 	timeoutSeconds := 10 * 60
-	if os.Getenv("DEVHUB_VM_ACCEL") == "tcg" {
+	if accel == "tcg" || (accel == "" && l.h.acceleration(localNode) == "tcg") {
 		timeoutSeconds = 30 * 60
 	}
 	wait := strings.NewReader(fmt.Sprintf(`{"path":"C:\\DevHub\\activation.txt","contains":"done-","timeout_seconds":%d}`, timeoutSeconds))

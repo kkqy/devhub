@@ -1,4 +1,4 @@
-import { ui, esc, tag, bytes, date, icon, button, empty } from './view.js'
+import { ui, esc, tag, bytes, date, icon, button, empty, pageTabs } from './view.js'
 import { api, refresh, toast } from './app.js'
 import { createForm, formDialog } from './panels.js'
 import { openConsole } from './console.js'
@@ -124,12 +124,15 @@ export function imagePage() {
     : store.accel === 'tcg'
       ? '正在使用软件模拟，安装和启动 Windows 可能需要较长时间。'
       : !local.error && !ui.data.host.kvm
-        ? '未检测到 KVM。制作前请在宿主机启用 KVM，或将 DEVHUB_VM_ACCEL 设为 tcg 后重启运行服务。'
+        ? '未检测到 KVM。可在「系统设置」中将本机的虚拟机加速方式改为软件模拟。'
         : ''
   return `<div class="image-library">
-    ${note ? `<div class="image-note">${icon('Info', 17)}<span>${note}</span></div>` : ''}
+    <div class="image-tasks" data-scroll="jobs">${note ? `<div class="image-note">${icon('Info', 17)}<span>${note}</span></div>` : ''}
     ${store.error ? `<div class="image-note">${esc(store.error)}</div>` : ''}
-    ${store.jobs.map(jobCard).join('')}
+    ${store.jobs.map(jobCard).join('')}</div>
+    ${admin ? pageTabs('imgTab', '镜像分类', { disks: '虚拟机基盘', media: '安装介质' }, ui.imageTab) : ''}
+    <div class="image-shelves" data-tab="${admin ? ui.imageTab : 'disks'}">
+    <div class="image-disks" data-scroll="disks">
     <section class="panel image-list">
       <div class="image-bar"><h2>虚拟机基盘${ui.data.nodes.length > 1 ? ' · local' : ''} <small>${store.disks.length}</small></h2>${admin ? `<button class="outline" data-act="wb-linux" ${local.error || store.error ? 'disabled' : ''}>${icon('Terminal', 16)}制作 Linux 基盘</button>` : '<small>每台虚拟机单独保存更改</small>'}</div>
       ${files(store.disks, true)}
@@ -143,20 +146,20 @@ export function imagePage() {
       ${files(n.disks || [], true, n)}
     </section>`,
       )
-      .join('')}
+      .join('')}</div>
     ${
       !admin
         ? ''
-        : `<section class="panel image-list">
+        : `<section class="panel image-list image-media">
       <div class="image-bar"><h2>安装介质 <small>${store.media.length}</small></h2>
         <div class="image-actions">
           <button class="outline" data-act="imgDownload">${icon('Cloud', 17)}微软下载</button>
           <button class="outline" data-act="imgUpload">${icon('Upload', 16)}上传 ISO</button>
         </div>
       </div>
-      ${files(store.media, false)}
+      <div class="media-list" data-scroll="media">${files(store.media, false)}</div>
     </section>`
-    }
+    }</div>
   </div>`
 }
 
@@ -208,7 +211,9 @@ export function changeSource() {
   }
   $('source-hint').innerHTML = local
     ? '使用原版 Windows x64 安装介质。语言和版本索引应与 ISO 内的系统映像一致。'
-    : (downloaded ? `已有 ${esc(name)}，可直接用于安装。` : '从微软下载数 GB 的 ISO，可暂停后继续。') +
+    : (downloaded
+        ? `已有 ${esc(name)}，可直接用于安装。`
+        : '从微软下载数 GB 的 ISO，可暂停后继续。') +
       ` <a class="link" href="https://www.microsoft.com/zh-cn/evalcenter/download-windows-11-enterprise" target="_blank" rel="noopener">微软评估中心 ${icon('ExternalLink', 13)}</a>`
 }
 
@@ -241,6 +246,10 @@ export async function imageAction(action, trigger) {
   const { id, op } = trigger.dataset
   const dialog = $('dialog')
   switch (action) {
+    case 'imgTab':
+      ui.imageTab = id
+      document.querySelector('.image-shelves').dataset.tab = id
+      return
     case 'imgBuild':
       return buildForm(id)
     case 'imgPrepare':

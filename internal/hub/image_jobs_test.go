@@ -227,9 +227,12 @@ func TestEvaluationActivation(t *testing.T) {
 		{"kvm", "done-failed", 600},
 	} {
 		t.Run(tc.accel+"/"+tc.result, func(t *testing.T) {
-			t.Setenv("DEVHUB_VM_ACCEL", tc.accel)
+			t.Setenv("DEVHUB_VM_ACCEL", "kvm")
 			in := BuildRequest{Source: winimage.Sources[0].ID, Name: "windows.qcow2", Accepted: true, Activate: true}
 			h, runtime := prepareBuild(t, in.Source+".iso")
+			if tc.accel == "tcg" {
+				settingsRequest(t, h.Handler(), localNode, `{"accel":"tcg"}`, 200)
+			}
 			runtime.activation = tc.result
 			l := h.images
 			j, err := l.create(in, false)

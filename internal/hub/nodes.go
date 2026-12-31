@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // 节点只负责操作本机 Docker。环境、权限、队列和快照索引统一由中心保存。
@@ -25,39 +27,68 @@ type remoteEngine struct {
 	accel       string
 }
 
+type nodeConfig struct {
+	nodeOverrides
+	Name    string `json:"name"`
+	URL     string `json:"url"`
+	Token   string `json:"token"`
+	fromEnv bool
+}
+
+func (h *Hub) remote(c nodeConfig) (*node, error) {
+	u, err := url.Parse(c.URL)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || c.Token == "" || c.Name == localNode || !roleName.MatchString(c.Name) {
+		return nil, fmt.Errorf("节点 %q 的名称、地址或令牌无效", c.Name)
+	}
+	defaults := c.resolve(h.node(localNode).defaults)
+	if err := defaults.validate(); err != nil {
+		return nil, fmt.Errorf("节点 %s，%w", c.Name, err)
+	}
+	c.URL = strings.TrimRight(c.URL, "/")
+	n := &node{Engine: &remoteEngine{base: c.URL, token: c.Token}, config: c, defaults: defaults,
+		status: NodeStatus{Name: c.Name, nodeLimits: defaults}}
+	return n, nil
+}
+
 func (h *Hub) attach(raw string) error {
-	if raw == "" {
-		return nil
-	}
-	var cfg []struct {
-		nodeOverrides
-		Name  string `json:"name"`
-		URL   string `json:"url"`
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return errors.New("DEVHUB_NODES 需要 JSON 数组")
-	}
-	for _, c := range cfg {
-		u, err := url.Parse(c.URL)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || c.Token == "" || h.nodes[c.Name] != nil || !roleName.MatchString(c.Name) {
-			return fmt.Errorf("节点 %q 的名称、地址或令牌无效", c.Name)
+	var initial []nodeConfig
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &initial); err != nil {
+			return errors.New("DEVHUB_NODES 需要 JSON 数组")
 		}
-		defaults := c.resolve(h.node(localNode).defaults)
-		if err := defaults.validate(); err != nil {
-			return fmt.Errorf("节点 %s，%w", c.Name, err)
+	}
+	entries := map[string]nodeConfig{}
+	for _, c := range initial {
+		if _, ok := entries[c.Name]; ok {
+			return fmt.Errorf("节点 %q 重复", c.Name)
 		}
-		h.nodes[c.Name] = &node{
-			Engine:   &remoteEngine{base: strings.TrimRight(c.URL, "/"), token: c.Token},
-			defaults: defaults,
-			status:   NodeStatus{Name: c.Name, nodeLimits: defaults},
+		c.fromEnv = true
+		entries[c.Name] = c
+	}
+	saved, err := overrides[nodeConfig](h.db, "node")
+	if err != nil {
+		return err
+	}
+	for name, c := range saved {
+		if c == nil {
+			delete(entries, name)
+		} else {
+			entries[name] = *c
 		}
-		h.order = append(h.order, c.Name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(entries)) {
+		n, err := h.remote(entries[name])
+		if err != nil {
+			return err
+		}
+		h.nodes[name] = n
+		h.order = append(h.order, name)
 	}
 	return nil
 }
 
 type nodeRequest struct {
+	Accel                 string
 	Checkpoint            Checkpoint
 	ID, Env, Action, Path string
 	Tail                  int
@@ -134,7 +165,7 @@ func (r *remoteEngine) RemoveNetwork(ctx context.Context, id, env string) error 
 }
 func (r *remoteEngine) Create(ctx context.Context, env string, s Spec) (string, error) {
 	var result struct{ ID, Problem string }
-	if err := r.call(ctx, "create", nodeRequest{Env: env, Spec: s}, &result); err != nil {
+	if err := r.call(ctx, "create", nodeRequest{Env: env, Spec: s, Accel: s.accel}, &result); err != nil {
 		return "", err
 	}
 	if result.Problem != "" {
@@ -199,6 +230,7 @@ func NodeHandler(d *Docker, token string) http.Handler {
 					send(w, nil, err)
 					return
 				}
+				in.Spec.accel = in.Accel
 				id, err := d.Create(ctx, in.Env, in.Spec)
 				result := map[string]string{"id": id}
 				if err != nil {
@@ -279,4 +311,112 @@ func NodeHandler(d *Docker, token string) http.Handler {
 		}
 	})
 	return mux
+}
+
+func (h *Hub) nodeRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/settings/nodes", func(w http.ResponseWriter, r *http.Request) {
+		type view struct {
+			Name    string `json:"name"`
+			URL     string `json:"url"`
+			FromEnv bool   `json:"from_env"`
+		}
+		list := []view{}
+		for _, n := range h.nodeList() {
+			if n.status.Name != localNode {
+				list = append(list, view{n.status.Name, n.config.URL, n.config.fromEnv})
+			}
+		}
+		send(w, list, nil)
+	})
+	for _, route := range []string{"POST /api/settings/nodes", "PATCH /api/settings/nodes/{name}", "DELETE /api/settings/nodes/{name}"} {
+		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
+			err := h.changeNode(r)
+			send(w, true, err)
+		})
+	}
+}
+
+func (h *Hub) changeNode(r *http.Request) error {
+	var in struct{ Name, URL, Token string }
+	if r.Method != http.MethodDelete && json.NewDecoder(r.Body).Decode(&in) != nil {
+		return errors.New("请填写节点连接信息")
+	}
+	h.change.Lock()
+	defer h.change.Unlock()
+	name := r.PathValue("name")
+	create := r.Method == http.MethodPost
+	if create {
+		name = strings.TrimSpace(in.Name)
+	}
+	if name == "" || name == localNode {
+		return errors.New("请为附加节点指定名称，local 是本机保留名")
+	}
+	current := h.node(name)
+	if create && current != nil {
+		return errors.New("该节点名称已存在")
+	}
+	if !create && current == nil {
+		return errors.New("找不到指定节点")
+	}
+	var next *node
+	var saved *nodeConfig
+	action := "修改节点连接"
+	ctx := r.Context()
+	if r.Method == http.MethodDelete {
+		var busy bool
+		err := h.db.QueryRowContext(ctx, `SELECT EXISTS(
+            SELECT 1 FROM environments WHERE json_extract(body,'$.phase')!='cancelled'
+              AND (json_extract(body,'$.node')=? OR json_extract(body,'$.requested_node')=?)
+            UNION ALL SELECT 1 FROM snapshots WHERE json_extract(body,'$.node')=?)`, name, name, name).Scan(&busy)
+		if err != nil {
+			return err
+		}
+		if busy {
+			return errors.New("该节点仍有环境、排队任务或快照，处理完后才能移除")
+		}
+		action = "移除节点"
+	} else {
+		c := nodeConfig{Name: name, URL: strings.TrimSpace(in.URL), Token: strings.TrimSpace(in.Token)}
+		if current != nil {
+			c.nodeOverrides = current.config.nodeOverrides
+			c.Token = cmp.Or(c.Token, current.config.Token)
+		} else {
+			action = "添加节点"
+		}
+		var err error
+		next, err = h.remote(c)
+		if err != nil {
+			return err
+		}
+		if h.demo {
+			next.defaultAccel = "kvm"
+			if current == nil {
+				next.Engine = &demoEngine{start: time.Now(), samples: map[string]Sample{}}
+			} else {
+				next.Engine = current.Engine
+			}
+		}
+		cfg, err := h.readSettings()
+		if err != nil {
+			return err
+		}
+		next.apply(cfg.Nodes[name])
+		saved = &next.config
+	}
+	if err := h.savePreference(ctx, "node", name, saved); err != nil {
+		return err
+	}
+	h.nodeMu.Lock()
+	if next == nil {
+		delete(h.nodes, name)
+		h.order = slices.DeleteFunc(h.order, func(v string) bool { return v == name })
+	} else {
+		h.nodes[name] = next
+		if create {
+			h.order = append(h.order, name)
+		}
+	}
+	h.nodeMu.Unlock()
+	h.record(Event{At: time.Now(), Name: name, Node: name, Source: actor(ctx).Name, Action: action})
+	return nil
 }

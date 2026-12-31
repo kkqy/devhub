@@ -11,19 +11,29 @@ import (
 	"time"
 )
 
+func settingsCall(t *testing.T, api http.Handler, key, method, path, body string, status int) string {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	res := httptest.NewRecorder()
+	api.ServeHTTP(res, req)
+	if res.Code != status {
+		t.Fatalf("%s %s 返回 %d，预期 %d，%s", method, path, res.Code, status, res.Body)
+	}
+	return res.Body.String()
+}
+
 func settingsRequest(t *testing.T, api http.Handler, node, body string, status int) []byte {
 	t.Helper()
 	method := http.MethodPatch
 	if body == "" {
 		method = http.MethodGet
 	}
-	r := httptest.NewRequestWithContext(t.Context(), method, "/api/nodes/"+node+"/settings", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	api.ServeHTTP(w, r)
-	if w.Code != status {
-		t.Fatalf("%s %s %s 返回 %d，预期 %d，%s", method, node, body, w.Code, status, w.Body)
-	}
-	return w.Body.Bytes()
+	return []byte(settingsCall(t, api, "", method, "/api/nodes/"+node+"/settings", body, status))
 }
 
 func TestSettingsPersistenceAndReset(t *testing.T) {
@@ -126,5 +136,57 @@ func TestSettingsQueueAndLease(t *testing.T) {
 	if err != nil || next.Phase != "queued" || next.LeaseMinutes != 25 || !strings.Contains(next.QueueReason, "虚拟机") ||
 		!after.ExpiresAt.Equal(running.ExpiresAt) || len(d.nodes) != 1 || d.nodes[0].State != "running" {
 		t.Fatal("降低配额只能影响新分配，不能中断原任务或改变其租约", after, next, err)
+	}
+}
+
+func TestNodeConnectionsAndRemoval(t *testing.T) {
+	t.Setenv("DEVHUB_NODES", `[{"name":"old","url":"http://127.0.0.1:8800","token":"old-token"}]`)
+	dir := t.TempDir()
+	engine := NewDocker(filepath.Join(dir, "docker.sock"), dir, "vm", "worker")
+	db := filepath.Join(dir, "hub.db")
+	h := testPool(t, engine, db)
+	api := h.Handler()
+	const path = "/api/settings/nodes"
+	const lab = path + "/lab"
+	settingsCall(t, api, "", "POST", path, `{"name":"lab","url":"http://127.0.0.1:8801/","token":"node-token"}`, 200)
+	settingsRequest(t, api, "lab", `{"accel":"tcg","reserve_mib":6000}`, 200)
+	settingsRequest(t, api, "lab", `{"accel":"other"}`, 400)
+	settingsCall(t, api, "", "PATCH", lab, `{"url":"http://127.0.0.1:8802","token":""}`, 200)
+	list := settingsCall(t, api, "", "GET", path, "", 200)
+	if strings.Contains(list, "token") || !strings.Contains(list, ":8802") {
+		t.Fatalf("节点连接信息错误 %s", list)
+	}
+	settingsCall(t, api, "", "DELETE", path+"/old", "", 200)
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h = testPool(t, engine, db)
+	api = h.Handler()
+	n := h.node("lab")
+	if h.node("old") != nil || n == nil || n.config.Token != "node-token" || n.config.URL != "http://127.0.0.1:8802" || n.status.Accel != "tcg" || n.status.Reserve != 6000 {
+		t.Fatal("重启后没有保留节点地址、令牌、调度设置或移除状态")
+	}
+	for _, e := range []Environment{
+		{ID: "env-test", Node: "lab", Phase: "active"},
+		{ID: "env-test", RequestedNode: "lab", Phase: "queued"},
+	} {
+		if err := h.save(e); err != nil {
+			t.Fatal(err)
+		}
+		settingsCall(t, api, "", "DELETE", lab, "", 400)
+	}
+	if err := h.save(Environment{ID: "env-test", RequestedNode: "lab", Phase: "cancelled"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.saveSnapshot(Snapshot{ID: "copy", Node: "lab", Stage: "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	settingsCall(t, api, "", "DELETE", lab, "", 400)
+	if _, err := h.db.Exec("DELETE FROM snapshots WHERE id='copy'"); err != nil {
+		t.Fatal(err)
+	}
+	settingsCall(t, api, "", "DELETE", lab, "", 200)
+	if h.node("lab") != nil || len(h.nodeList()) != 1 {
+		t.Fatal("移除空闲节点后仍参与调度")
 	}
 }

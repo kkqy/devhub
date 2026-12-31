@@ -1,6 +1,10 @@
 export const ui = {
   data: null,
   page: 'overview',
+  listOnly: false,
+  settingsNode: 'local',
+  settingsTab: 'hosts',
+  imageTab: 'disks',
   delay: +(localStorage.getItem('refresh') ?? 5000),
   range: 15,
   search: '',
@@ -24,6 +28,7 @@ export const pages = {
   templates: ['环境模板', 'Boxes'],
   activity: ['操作记录', 'History'],
   mcp: ['MCP 接入', 'Plug'],
+  settings: ['系统设置', 'Settings'],
 }
 export const actions = {
   start: ['启动', 'Play'],
@@ -62,6 +67,16 @@ export const icon = (name, size = 18) =>
 export const button = (action, glyph, label, extra = '') =>
   `<button type="button" class="icon-btn" aria-label="${esc(label)}" title="${esc(label)}" data-act="${action}" ${extra}>${icon(glyph, 18)}</button>`
 export const tag = (label, state) => `<span class="tag ${state}"><i></i>${esc(label)}</span>`
+export function pageTabs(action, label, tabs, selected) {
+  return `<div role="group" class="segmented page-tabs" aria-label="${label}">
+    ${Object.entries(tabs)
+      .map(
+        ([id, title]) =>
+          `<button data-act="${action}" data-id="${id}" aria-pressed="${id === selected}">${title}</button>`,
+      )
+      .join('')}
+  </div>`
+}
 export const bytes = (n) => {
   if (n == null) return '—'
   const unit = Math.max(0, Math.min(4, Math.floor(Math.log(n || 1) / Math.log(1024))))
@@ -130,6 +145,7 @@ export function frame() {
     ${['overview', 'environments', 'containers', 'vms'].map(nav).join('')}
     <p>管理</p>
     ${['nodes', 'images', 'snapshots', 'templates', 'activity', 'mcp'].map(nav).join('')}
+    ${ui.data.user.role === 'admin' ? nav('settings') : ''}
    </nav>
    <div id="host-card"></div>
  </aside>
@@ -167,6 +183,9 @@ export function frame() {
 export function chrome() {
   const d = ui.data
   const name = pages[ui.page][0]
+  const content = document.getElementById('content')
+  content.dataset.page = ui.page
+  content.classList.toggle('list-only', ui.page === 'overview' && ui.listOnly)
   document.title = name + ' · DevHub'
   for (const node of document.querySelectorAll('[data-nav]')) {
     node.classList.toggle('current', node.dataset.nav === ui.page)
@@ -186,7 +205,9 @@ export function chrome() {
   <span><strong>${esc(d.host.name || '宿主机')}</strong><small>${d.host.version ? 'Docker ' + esc(d.host.version) : '引擎未连接'}</small></span>
   ${icon('ChevronRight', 15)}</button>`
   document.getElementById('last-update').textContent =
-    d.error || !Date.parse(d.updated) || Date.parse(d.updated) < 0 ? '' : '更新于 ' + clock(d.updated)
+    d.error || !Date.parse(d.updated) || Date.parse(d.updated) < 0
+      ? ''
+      : '更新于 ' + clock(d.updated)
   document.getElementById('connection').innerHTML =
     `${d.demo ? '<span class="demo">演示模式</span>' : ''}<span class="connection ${d.error ? 'error' : 'running'}"><i></i>${d.nodes.length > 1 ? d.nodes.filter((n) => !n.error).length + ' / ' + d.nodes.length + ' 节点在线' : d.error ? '引擎离线' : '引擎在线'}</span>`
   document.getElementById('offline').innerHTML = d.error
@@ -201,15 +222,21 @@ export function chrome() {
   const primary = document.getElementById('primary-action')
   const images = ui.page === 'images'
   primary.dataset.act = images ? 'imgBuild' : 'create'
-  primary.innerHTML = icon('Plus', 18) + (images ? '制作 Windows 基盘' : '创建环境')
-  primary.disabled = (images && !!(d.images.error || d.nodes[0].error)) || d.nodes.every((n) => n.error)
-  primary.hidden = d.user.role === 'viewer' || (images && d.user.role !== 'admin')
+  primary.innerHTML =
+    icon('Plus', 18) +
+    (images ? '<span>制作<span class="wide-label"> Windows </span>基盘</span>' : '创建环境')
+  primary.disabled =
+    (images && !!(d.images.error || d.nodes[0].error)) || d.nodes.every((n) => n.error)
+  primary.hidden =
+    ui.page === 'settings' || d.user.role === 'viewer' || (images && d.user.role !== 'admin')
   if (ui.page === 'templates' && d.user.role === 'admin') {
     primary.dataset.act = 'wb-edit'
     primary.innerHTML = icon('Plus', 18) + '新建模板'
     primary.disabled = false
   }
-  document.querySelector('[data-act="theme"]').innerHTML = icon(ui.theme === 'dark' ? 'Sun' : 'Moon')
+  document.querySelector('[data-act="theme"]').innerHTML = icon(
+    ui.theme === 'dark' ? 'Sun' : 'Moon',
+  )
   document
     .querySelector('[data-act="theme"]')
     .setAttribute('aria-label', ui.theme === 'dark' ? '切换浅色模式' : '切换深色模式')
@@ -218,7 +245,13 @@ export function chrome() {
 function stats() {
   const d = ui.data,
     h = d.host
-  const card = (title, value, text, fig, action) => `<button class="stat panel" data-act="${action}">
+  const card = (
+    title,
+    value,
+    text,
+    fig,
+    action,
+  ) => `<button class="stat panel" data-act="${action}">
    <span>${title}</span><strong>${value}</strong>
    <small>${text}</small>
    <svg aria-hidden="true" class="figure" viewBox="0 0 116 94"><use href="./figures.svg#${fig}"/></svg>
@@ -326,7 +359,7 @@ export function dashboard() {
 }
 
 function table(rows, heads, cls = '') {
-  return `<div class="table-wrap"><table class="${cls}"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`
+  return `<div class="table-wrap" data-scroll="rows"><table class="${cls}"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`
 }
 
 function pager(total) {
@@ -341,23 +374,26 @@ function includes(...parts) {
   return parts.join(' ').toLowerCase().includes(ui.search.trim().toLowerCase())
 }
 function option(k, v, current) {
-  return `<option value="${k}" ${k === current ? 'selected' : ''}>${v}</option>`
+  return `<option value="${esc(k)}" ${k === current ? 'selected' : ''}>${esc(v)}</option>`
 }
 export function toolbar() {
   const main = ui.page === 'overview',
     activity = ui.page === 'activity',
     environments = ui.page === 'environments'
+  const filters = activity
+    ? [...new Set(ui.data.events.map((e) => e.source))].map((source) => [source, source])
+    : Object.entries(groups)
   return `<div class="toolbar">
    ${
      main
-       ? `<h2>实例列表</h2><div class="segmented">${[
+       ? `<div class="list-label"><h2>实例列表</h2>${button('list-mode', ui.listOnly ? 'Minimize2' : 'Maximize2', ui.listOnly ? '显示资源概况' : '展开实例列表')}</div><div class="segmented" role="group" aria-label="筛选实例类型">${[
            ['', '全部'],
            ['container', '容器'],
            ['vm', '虚拟机'],
          ]
            .map(
              ([k, name]) =>
-               `<button data-act="kind" data-id="${k}" class="${ui.kind === k ? 'selected' : ''}">${name}</button>`,
+               `<button data-act="kind" data-id="${k}" aria-pressed="${ui.kind === k}">${name}</button>`,
            )
            .join('')}</div>`
        : `<h2>${activity ? '操作历史' : environments ? '环境列表' : ui.page === 'vms' ? '虚拟机列表' : '容器列表'}</h2>`
@@ -368,7 +404,7 @@ export function toolbar() {
        environments
          ? ''
          : `<label class="choose filter">${icon('ListFilter', 16)}<select id="filter" aria-label="筛选${activity ? '来源' : '状态'}">${option('', activity ? '全部来源' : '全部状态', ui.filter)}
-       ${Object.entries(activity ? { MCP: 'MCP', Web: 'Web' } : groups)
+       ${filters
          .map(([k, v]) => option(k, v, ui.filter))
          .join('')}</select>${icon('ChevronDown', 14)}</label>`
      }
@@ -388,7 +424,9 @@ function emptyTable() {
     'Boxes',
     '还没有' + (ui.page === 'overview' ? '实例' : pages[ui.page][0]),
     '创建测试环境后，资源将显示在这里。',
-    '<button class="link" data-act="create">创建环境</button>',
+    ui.data.user.role === 'viewer'
+      ? ''
+      : '<button class="link" data-act="create">创建环境</button>',
   )
 }
 
@@ -422,8 +460,11 @@ export function machineRows() {
     })
     .join('')
   return (
-    table(rows, ['实例名称', '状态', '所属环境', 'IP 地址', 'CPU', '内存', '操作'], 'machine-table') +
-    footer
+    table(
+      rows,
+      ['实例名称', '状态', '所属环境', 'IP 地址', 'CPU', '内存', '操作'],
+      'machine-table',
+    ) + footer
   )
 }
 
@@ -447,7 +488,8 @@ export function envRows() {
     })
     .join('')
   return (
-    table(rows, ['名称', '状态', '项目与归属', '资源', '租约到期', '操作'], 'environment-table') + footer
+    table(rows, ['名称', '状态', '项目与归属', '资源', '租约到期', '操作'], 'environment-table') +
+    footer
   )
 }
 
@@ -465,7 +507,7 @@ export function eventRows() {
             `<tr><td>${date(e.at)}</td><td>${esc(e.action)}</td><td>${esc(e.name)}</td><td>${esc(e.source)}</td><td>${e.error ? tag('失败', 'error') : tag('成功', 'running')}${e.error ? `<p class="muted">${esc(e.error)}</p>` : ''}</td></tr>`,
         )
         .join(''),
-      ['操作时间', '操作', '测试环境', '来源', '结果'],
+      ['操作时间', '操作', '操作对象', '来源', '结果'],
       'activity-table',
     ) + footer
   )
@@ -484,7 +526,7 @@ export function specs(specs) {
 export function templates() {
   if (!ui.data.templates.length)
     return `<div class="panel">${empty('Boxes', '还没有可用模板', '可以先创建自定义环境。')}</div>`
-  return `<div class="template-grid">${ui.data.templates
+  return `<div class="template-grid" data-scroll="templates">${ui.data.templates
     .map(
       (t) => `<section class="panel template">
  <div class="line"><h2>${esc(t.name)}</h2><code>${esc(t.id)}</code></div>
@@ -510,22 +552,23 @@ export function mcpPage() {
   const url = new URL('mcp', document.baseURI).href
   const spec = { mcpServers: { devhub: { type: 'http', url } } }
   if (ui.data.auth) spec.mcpServers.devhub.headers = { Authorization: 'Bearer <访问令牌>' }
-  return `<section class="panel connect">
+  return `<div class="mcp-grid"><section class="panel connect" data-scroll="connection">
   <div class="line"><h2>服务连接</h2><span class="readonly">Streamable HTTP</span></div>
   <p class="muted">在智能体中添加远程 MCP 服务，填入以下地址。${ui.data.auth ? '请同时填写访问令牌。' : ''}</p>
+  ${ui.data.auth && ui.data.user.role === 'admin' ? '<p class="muted">在<a href="#settings" class="link" data-act="set-access">系统设置 → 访问管理</a>中为每个 Agent 新建独立的项目账号。</p>' : ''}
   <div class="code-row"><code id="endpoint">${esc(url)}</code>${button('copy', 'Copy', '复制地址', 'data-id="endpoint"')}</div>
   <div class="line"><h3>客户端配置示例</h3>${button('copy', 'Copy', '复制配置', 'data-id="example"')}</div>
   <pre id="example">${esc(JSON.stringify(spec, null, 2))}</pre>
+  </section><section class="panel connect" data-scroll="instructions"><h2>使用流程</h2>
   ${
     ui.data.user.role === 'viewer'
       ? '<p class="muted">当前账号为只读账号。使用 env_list 查看项目环境，使用 env_status 查看机器状态。</p>'
-      : `<h3>使用流程</h3>
-  <ol><li>用 <code>env_templates</code> 选择模板，<code>host_resources</code> 查看可用资源。需要虚拟机时，用 <code>vm_images</code> 确认目标节点已具备基盘。</li>
+      : `<ol><li>用 <code>env_templates</code> 选择模板，<code>host_resources</code> 查看可用资源。需要虚拟机时，用 <code>vm_images</code> 确认目标节点已具备基盘。</li>
   <li>用 <code>env_acquire</code> 申请环境。传入 <code>task_id</code> 后，同一账号在同一项目中重试可以找回原环境。</li>
    <li>使用 <code>env_wait</code> 等待就绪，调用 <code>env_status</code> 查看机器状态。就绪后用环境 ID 和角色名指定目标，例如 <code>env-123/server</code>。</li>
    <li>用 <code>workspace_sync</code> 同步小文件。传输整个项目可在开发机运行 <code>devhubctl sync 环境ID/server . /workspace</code>。</li>
    <li>用 <code>exec</code> 运行命令，借助 <code>window</code> 和 <code>ui</code> 操作 Windows 桌面。长任务用 <code>env_renew</code> 续租。</li>
    <li>用 <code>artifact_collect</code> 打包结果并下载。需要保留现场时用 <code>env_stop</code> 停机，确认不再需要时用 <code>env_release</code> 释放环境。</li></ol>`
   }
- </section>`
+ </section></div>`
 }

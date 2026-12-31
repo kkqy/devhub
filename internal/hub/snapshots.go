@@ -165,7 +165,7 @@ func (h *Hub) spawnSnapshot(ctx context.Context, e Environment, a Allocation) (s
 	if s.Node != e.Node || s.Stage != "ready" {
 		return "", errors.New("快照节点或状态不匹配")
 	}
-	result, err := driver.checkpoint(ctx, "restore", nodeRequest{Spec: a.Spec, Env: e.ID, Checkpoint: s.Saved[a.Role]})
+	result, err := driver.checkpoint(ctx, "restore", nodeRequest{Accel: h.acceleration(e.Node), Spec: a.Spec, Env: e.ID, Checkpoint: s.Saved[a.Role]})
 	if err != nil {
 		return "", err
 	}

@@ -25,6 +25,7 @@ type Hub struct {
 	// 从空闲切换到操作中只需短暂占用，部署不同环境可以并行。
 	change        sync.Mutex
 	metrics       sync.RWMutex
+	nodeMu        sync.RWMutex
 	nodes         map[string]*node
 	order         []string
 	lease         int
@@ -45,6 +46,7 @@ func Open(path string, engine Engine, templates []Template) (*Hub, error) {
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS environments(id TEXT PRIMARY KEY,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS events(sequence INTEGER PRIMARY KEY,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS scheduling(id INTEGER PRIMARY KEY,body TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS preferences(kind TEXT NOT NULL,name TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(kind,name));
  INSERT OR IGNORE INTO scheduling(id,body) VALUES(1,'{}');
  UPDATE environments SET body=json_set(json_remove(body,'$.pending','$.upcoming','$.restoring'),'$.phase','failed','$.problem','运行服务重启，操作未完成，请重置或释放环境')
  WHERE json_extract(body,'$.phase') NOT IN ('active','failed','queued','expired','cancelled');`)
@@ -57,7 +59,8 @@ func Open(path string, engine Engine, templates []Template) (*Hub, error) {
 		db.Close()
 		return nil, err
 	}
-	local := &node{Engine: engine, defaults: defaults, status: NodeStatus{Name: localNode, nodeLimits: defaults, Accel: cmp.Or(os.Getenv("DEVHUB_VM_ACCEL"), "kvm")}}
+	accel := cmp.Or(os.Getenv("DEVHUB_VM_ACCEL"), "kvm")
+	local := &node{Engine: engine, defaults: defaults, defaultAccel: accel, status: NodeStatus{Name: localNode, nodeLimits: defaults, Accel: accel}}
 	h := &Hub{
 		db: db, engine: engine, templates: templates, baseTemplates: templates,
 		nodes: map[string]*node{localNode: local}, order: []string{localNode},
@@ -150,8 +153,7 @@ func (h *Hub) record(event Event) {
 
 func (h *Hub) Sample(ctx context.Context) {
 	var group sync.WaitGroup
-	for _, name := range h.order {
-		n := h.node(name)
+	for _, n := range h.nodeList() {
 		group.Go(func() {
 			n.sampling.Lock()
 			defer n.sampling.Unlock()
@@ -174,7 +176,10 @@ func (h *Hub) Sample(ctx context.Context) {
 			s.Updated = time.Now()
 			if r, ok := n.Engine.(*remoteEngine); ok {
 				s.Disks = r.disks
-				s.Accel = r.accel
+				n.defaultAccel = r.accel
+				if n.accelOverride == nil {
+					s.Accel = r.accel
+				}
 			}
 			if host.Total > 0 {
 				s.History = append(s.History, Point{s.Updated, host.CPU, float64(host.Memory) * 100 / float64(host.Total)})
@@ -288,7 +293,7 @@ func (h *Hub) State(ctx context.Context) (State, error) {
 	defer h.metrics.RUnlock()
 	s.DefaultLease = h.lease
 	for _, row := range rows {
-		n := h.node(row.Name)
+		n := row.source
 		s.Nodes = append(s.Nodes, row.NodeStatus)
 		if row.Name == localNode {
 			s.Host, s.Updated, s.Error = row.Host, row.Updated, row.Issue

@@ -2,79 +2,17 @@ package hub
 
 import (
 	"context"
-	"crypto/subtle"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 )
 
-// 网关核对令牌后只向本地运行服务传递身份，令牌永远不写入任务记录。
+// HTTP 与 MCP 共用请求上下文里的身份，令牌不写入任务记录。
 type Identity struct {
 	Name    string `json:"name"`
 	Role    string `json:"role"`
 	Project string `json:"project,omitempty"`
-}
-
-type Account struct {
-	Identity
-	Token string `json:"token"`
-}
-
-const IdentityHeader = "X-DevHub-Identity"
-
-func Accounts(master, raw string) ([]Account, error) {
-	var list []Account
-	if raw != "" {
-		if err := json.Unmarshal([]byte(raw), &list); err != nil {
-			return nil, errors.New("DEVHUB_ACCOUNTS 需要 JSON 数组")
-		}
-	}
-	if master != "" {
-		list = append(list, Account{Identity: Identity{Name: "admin", Role: "admin"}, Token: master})
-	}
-	names, keys := map[string]bool{}, map[string]bool{}
-	for _, a := range list {
-		if strings.TrimSpace(a.Name) == "" || names[a.Name] || strings.TrimSpace(a.Token) == "" || keys[a.Token] {
-			return nil, errors.New("账号名称和访问令牌不能为空或重复")
-		}
-		names[a.Name], keys[a.Token] = true, true
-		switch a.Role {
-		case "admin":
-		case "operator", "viewer", "agent":
-			if strings.TrimSpace(a.Project) == "" {
-				return nil, fmt.Errorf("请为账号 %s 指定项目", a.Name)
-			}
-		default:
-			return nil, errors.New("角色需要填写 admin、operator、viewer 或 agent")
-		}
-	}
-	return list, nil
-}
-
-func Authenticate(r *http.Request, accounts []Account) bool {
-	r.Header.Del(IdentityHeader)
-	r.Header.Del("X-DevHub-Auth")
-	scheme, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-	r.Header.Del("Authorization")
-	if len(accounts) == 0 {
-		return true
-	}
-	if !strings.EqualFold(scheme, "Bearer") {
-		return false
-	}
-	for _, a := range accounts {
-		if subtle.ConstantTimeCompare([]byte(key), []byte(a.Token)) == 1 {
-			b, _ := json.Marshal(a.Identity)
-			r.Header.Set(IdentityHeader, url.QueryEscape(string(b)))
-			r.Header.Set("X-DevHub-Auth", "enabled")
-			return true
-		}
-	}
-	return false
 }
 
 type identityKey struct{}
@@ -95,22 +33,11 @@ var denied = errors.New("当前账号无权操作该资源")
 
 func authorize(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-DevHub-Auth") == "enabled" && r.Header.Get(IdentityHeader) == "" {
-			send(w, nil, denied)
-			return
-		}
-		if raw := r.Header.Get(IdentityHeader); raw != "" {
-			var u Identity
-			b, err := url.QueryUnescape(raw)
-			if err != nil || json.Unmarshal([]byte(b), &u) != nil || u.Name == "" || u.Role == "" {
-				send(w, nil, denied)
-				return
-			}
-			r = r.WithContext(context.WithValue(r.Context(), identityKey{}, u))
-		}
 		u := actor(r.Context())
-		if !u.admin() && (strings.HasPrefix(r.URL.Path, "/api/images/") || strings.HasPrefix(r.URL.Path, "/api/templates/") ||
-			(u.Role == "viewer" && r.URL.Path != "/mcp" && (r.Method != http.MethodGet || !slices.Contains([]string{"/api/state", "/api/images", "/api/resources", "/api/snapshots"}, r.URL.Path)))) {
+		path := r.URL.Path
+		adminOnly := strings.HasPrefix(path, "/api/settings/") || strings.HasPrefix(path, "/api/images/") || strings.HasPrefix(path, "/api/templates/")
+		readOnly := r.Method == http.MethodGet && slices.Contains([]string{"/api/state", "/api/images", "/api/resources", "/api/snapshots"}, path)
+		if (!u.admin() && adminOnly) || (u.Role == "viewer" && path != "/mcp" && !readOnly) {
 			send(w, nil, denied)
 			return
 		}

@@ -1,4 +1,5 @@
-# 仅需此文件即可启动。可选参数写在同目录的 .env 中，下面是示例。
+# 在同目录的 .env 或终端中设置 DEVHUB_ADMIN_USERNAME 和 DEVHUB_ADMIN_PASSWORD，即可启动。
+# 其余参数均可选。项目账号、附加宿主机和调度参数可直接在「系统设置」里管理。
 # DEVHUB_VERSION=latest          # 两个镜像共用的版本，也可填 sha-<提交号> 或版本标签。
 # DEVHUB_BIND=127.0.0.1:8080     # 宿主机 HTTP 监听地址和端口，供本机反代或浏览器访问。
 # DEVHUB_DOCKER_SOCK=/var/run/docker.sock  # 宿主机 Docker 套接字，使用无特权 Docker 时按实际路径修改。
@@ -10,9 +11,6 @@ services:
     depends_on: [runtime]  # 先启动运行服务。
     ports:
       - "${DEVHUB_BIND:-127.0.0.1:8080}:8080"
-    # DEVHUB_TOKEN=替换为管理员令牌  # 共享管理员令牌。两项均未设置时允许匿名管理。
-    # DEVHUB_ACCOUNTS='[{"name":"qa","role":"operator","project":"shop","token":"替换为独立令牌"}]'  # 项目账号及权限。
-    environment: [DEVHUB_TOKEN, DEVHUB_ACCOUNTS]  # 仅转发已配置的认证变量，不设置默认口令。
     volumes:
       - ./run:/run/devhub:ro  # 仅通过本地套接字转发请求，入口不挂载 Docker 套接字。
 
@@ -21,11 +19,15 @@ services:
     restart: unless-stopped  # 自动恢复运行服务，手动停止后保持关闭。
     stop_grace_period: 60s  # 停止时给正在处理的任务留出收尾时间。
     env_file:
-      - path: ./.env  # 可选的部署配置，修改后执行 docker compose up -d。
-        required: false  # 缺少 .env 时使用内置默认值。
+      - path: ./.env  # 本部署的环境变量，修改后执行 docker compose up -d。
+        required: false  # 从终端传入管理员账号和密码时可省略此文件。
     environment:
+      DEVHUB_ADMIN_USERNAME: "${DEVHUB_ADMIN_USERNAME:?请设置管理员用户名}"  # Web 后台的唯一管理员。
+      DEVHUB_ADMIN_PASSWORD: "${DEVHUB_ADMIN_PASSWORD:?请设置管理员密码}"  # 管理员登录密码，修改后重建运行服务。
       DEVHUB_VM_IMAGE: *runtime_image  # 启动虚拟机和制作基盘时使用已拉取的同版本运行镜像。
-      # 使用 .env 时无需改下面的行。若从终端导出变量，取消对应行的注释即可。
+      # 使用 .env 时无需编辑以下注释。从终端传入可选参数时，取消对应行的注释。
+      # DEVHUB_TOKEN: "${DEVHUB_TOKEN:-}"  # 同一个管理员的可选 API 和 MCP 令牌。
+      # DEVHUB_ACCOUNTS: "${DEVHUB_ACCOUNTS:-}"  # 预置项目账号的 JSON 数组，限 agent、operator、viewer。
       # DEVHUB_VM_ACCEL: "${DEVHUB_VM_ACCEL:-kvm}"  # 使用 KVM 加速，无 /dev/kvm 时可用 tcg 软件模拟。
       # DEVHUB_RESERVE_MIB: "${DEVHUB_RESERVE_MIB:-4096}"  # 每台主机为系统预留的内存，单位 MiB。
       # DEVHUB_MAX_VMS: "${DEVHUB_MAX_VMS:-2}"  # 每台主机的并发虚拟机上限，含制作机，0 暂停分配。
@@ -35,6 +37,6 @@ services:
     volumes:
       - "${DEVHUB_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock"  # 连接宿主机 Docker 引擎。
       - ./run:/run/devhub  # 与 HTTP 入口共享的 Unix 套接字。
-      - ./data:/data  # 数据库、调度设置、操作记录和备份。
+      - ./data:/data  # 数据库、账号与节点配置、操作记录及备份。
       - ./images:/images  # 安装介质、基盘、固件和快照。
       # - ./templates:/templates:ro  # 用本地 YAML 模板替换内置模板。

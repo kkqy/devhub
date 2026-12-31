@@ -16,7 +16,12 @@ func TestTokenAndReadOnlyScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { backend.Close() })
-	api := public(backend.Handler(), "测试令牌")
+	t.Setenv("DEVHUB_TOKEN", "测试令牌")
+	protected, err := backend.SecureHandler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := public(protected)
 	call := func(method, path, body, key string) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -78,7 +83,7 @@ func TestAnonymousHTTP(t *testing.T) {
 			t.Error("客户端不能伪造登录状态")
 		}
 		w.WriteHeader(204)
-	}), "")
+	}))
 	req := httptest.NewRequestWithContext(t.Context(), "GET", "/api/state", nil)
 	req.Header.Set("X-DevHub-Auth", "enabled")
 	res := httptest.NewRecorder()
@@ -94,17 +99,18 @@ func TestScopedAccessHTTPAndMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	accounts, err := hub.Accounts("", `[
+	t.Setenv("DEVHUB_ACCOUNTS", `[
       {"name":"甲","role":"agent","project":"订单","token":"a"},
       {"name":"乙","role":"agent","project":"订单","token":"b"},
       {"name":"丙","role":"operator","project":"订单","token":"c"},
       {"name":"丁","role":"viewer","project":"订单","token":"d"},
       {"name":"戊","role":"operator","project":"支付","token":"e"}
     ]`)
+	protected, err := h.SecureHandler()
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := publicWithAccounts(h.Handler(), accounts)
+	api := public(protected)
 	call := func(key, path, body string) *httptest.ResponseRecorder {
 		method := "POST"
 		if body == "" {
@@ -116,7 +122,7 @@ func TestScopedAccessHTTPAndMCP(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+key)
 		r.Header.Set("Accept", "application/json, text/event-stream")
 		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set(hub.IdentityHeader, `{"name":"伪造的管理员","role":"admin"}`)
+		r.Header.Set("X-DevHub-Identity", `{"name":"伪造的管理员","role":"admin"}`)
 		out := httptest.NewRecorder()
 		api.ServeHTTP(out, r)
 		return out

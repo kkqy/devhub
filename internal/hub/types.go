@@ -21,6 +21,8 @@ import (
 
 // Spec 表示模板中的一个角色。内存单位为 MiB，CPU 单位为核。
 type Spec struct {
+	// 由中心根据实际分配的节点填写，不属于用户提交的模板。
+	accel    string
 	Env      map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
 	Init     string            `json:"init,omitempty" yaml:"init,omitempty"`
 	Ready    string            `json:"ready,omitempty" yaml:"ready,omitempty" jsonschema:"应用就绪的 TCP 地址，如 127.0.0.1:9000"`

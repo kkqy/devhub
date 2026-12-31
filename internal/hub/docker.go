@@ -278,7 +278,8 @@ func (d *Docker) createFrom(ctx context.Context, env string, s Spec, saved strin
 			host["Binds"] = []string{source + ":/base.qcow2:ro", source + ".state:/base.qcow2.state:ro"}
 		}
 		host["Memory"] = int64(s.Memory+512) << 20
-		vmDevice(host, cfg)
+		s.accel = cmp.Or(s.accel, os.Getenv("DEVHUB_VM_ACCEL"), "kvm")
+		vmDevice(host, cfg, s.accel)
 	} else {
 		if len(s.Env) > 0 {
 			vars := make([]string, 0, len(s.Env))
@@ -305,7 +306,7 @@ func (d *Docker) createFrom(ctx context.Context, env string, s Spec, saved strin
 	}
 	if !s.Native {
 		startPeriod := 90 * time.Second
-		if s.Kind == "vm" && os.Getenv("DEVHUB_VM_ACCEL") == "tcg" {
+		if s.Kind == "vm" && s.accel == "tcg" {
 			// 软件模拟下 Windows 开机和正常关机都可能需要几分钟。
 			startPeriod = 15 * time.Minute
 			cfg["StopTimeout"] = 5 * 60

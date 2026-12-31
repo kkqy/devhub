@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestScheduleOneNodePerEnvironment(t *testing.T) {
@@ -47,10 +48,14 @@ func TestScheduleOneNodePerEnvironment(t *testing.T) {
 
 // 使用独立节点的真实 HTTP 处理器，Docker 接口由内存响应替代。
 func TestNodeProtocol(t *testing.T) {
-	d := &Docker{images: t.TempDir(), client: &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+	t.Setenv("DEVHUB_VM_ACCEL", "kvm")
+	probe := &createProbe{images: t.TempDir()}
+	d := &Docker{images: probe.images, client: &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 		switch {
 		case strings.Contains(r.URL.Path, "/containers/json"):
 			return response(`[{"Id":"external","Names":["/plain"],"State":"exited"},{"Id":"managed","State":"exited","Labels":{"devhub.environment":"env-x","devhub.role":"db","devhub.kind":"container"}}]`), nil
+		case strings.HasSuffix(r.URL.Path, "/containers/create"), strings.HasSuffix(r.URL.Path, "/json"):
+			return probe.RoundTrip(r)
 		case strings.HasSuffix(r.URL.Path, "/info"):
 			return response(`{"Name":"remote","NCPU":4}`), nil
 		case strings.HasSuffix(r.URL.Path, "/containers/managed/start"):
@@ -84,11 +89,29 @@ func TestNodeProtocol(t *testing.T) {
 	if peer.status.Host.Name != "remote" {
 		t.Fatalf("未收到指标 %v", peer.status)
 	}
+	// 中心指定的软件模拟应覆盖节点默认值，并影响实际发给 Docker 的启动参数。
+	api := h.Handler()
+	settingsRequest(t, api, "remote", `{"accel":"tcg"}`, 200)
+	h.Sample(t.Context())
+	if peer.status.Accel != "tcg" || h.acceleration(localNode) != "kvm" {
+		t.Fatal("重新采样覆盖了手动设置，或附加节点修改影响了本机")
+	}
+	spec := Spec{Kind: "vm", Image: "remote.qcow2", Role: "client", Firmware: "uefi", accel: h.acceleration("remote")}
+	if _, err := peer.Create(t.Context(), "env-demo", spec); err != nil {
+		t.Fatal(err)
+	}
+	if probe.Healthcheck.StartPeriod != 15*time.Minute || probe.StopTimeout != 300 {
+		t.Fatal("附加节点创建虚拟机时丢失了中心指定的加速方式")
+	}
+	settingsRequest(t, api, "remote", `{"accel":null}`, 200)
+	if peer.status.Accel != "kvm" {
+		t.Fatal("恢复默认值后没有采用节点的加速方式")
+	}
 	res := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), "POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"vm_images","arguments":{"node":"remote"}}}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	h.Handler().ServeHTTP(res, req)
+	api.ServeHTTP(res, req)
 	if b := res.Body.String(); !strings.Contains(b, "remote.qcow2") || !strings.Contains(b, `"firmware":"uefi"`) || !strings.Contains(b, `"size":6`) {
 		t.Fatal("未能从指定节点读取基盘及元数据", b)
 	}

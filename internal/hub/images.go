@@ -48,6 +48,7 @@ type BuildRequest struct {
 
 type ImageJob struct {
 	BuildRequest
+	Accel     string    `json:"accel,omitempty"`
 	ID        string    `json:"id"`
 	Created   time.Time `json:"created"`
 	Stage     string    `json:"stage"`
@@ -171,7 +172,7 @@ func (h *Hub) resolveDisk(s *Spec) error {
 }
 
 func (l *imageLibrary) list() (ImageList, error) {
-	view := ImageList{Accel: cmp.Or(os.Getenv("DEVHUB_VM_ACCEL"), "kvm"), Sources: winimage.Sources, Disks: []ImageFile{}, Media: []ImageFile{}, Jobs: []ImageJob{}}
+	view := ImageList{Accel: l.h.acceleration(localNode), Sources: winimage.Sources, Disks: []ImageFile{}, Media: []ImageFile{}, Jobs: []ImageJob{}}
 	entries, err := os.ReadDir(l.dir)
 	if err != nil {
 		return view, err

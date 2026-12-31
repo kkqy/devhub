@@ -12,6 +12,7 @@ import (
 func (h *Hub) imageList() ImageList {
 	if h.demo {
 		return ImageList{
+			Accel:   h.acceleration(localNode),
 			Sources: winimage.Sources,
 			Disks: []ImageFile{
 				{Name: "windows-11.qcow2", Size: 18 << 30, Modified: time.Now().Add(-96 * time.Hour), Refs: []string{"支付流程联调 · win11-desktop"}},

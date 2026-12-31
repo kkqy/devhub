@@ -72,10 +72,13 @@ func send(w http.ResponseWriter, data any, err error) {
 	write(w, http.StatusOK, data)
 }
 
-func (h *Hub) Handler() http.Handler {
+func (h *Hub) Handler() http.Handler { return authorize(h.routes()) }
+
+func (h *Hub) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	h.imageRoutes(mux)
 	h.catalogRoutes(mux)
+	h.nodeRoutes(mux)
 	h.workflowRoutes(mux)
 	mux.HandleFunc("GET /api/nodes/{node}/settings", h.nodeSettings)
 	mux.HandleFunc("PATCH /api/nodes/{node}/settings", h.nodeSettings)
@@ -83,7 +86,7 @@ func (h *Hub) Handler() http.Handler {
 	mux.Handle("/mcp", h.mcpHandler())
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		state, err := h.State(r.Context())
-		state.Auth = r.Header.Get("X-DevHub-Auth") == "enabled"
+		_, state.Auth = r.Context().Value(identityKey{}).(Identity)
 		send(w, state, err)
 	})
 	mux.HandleFunc("POST /api/environments", func(w http.ResponseWriter, r *http.Request) {
@@ -146,7 +149,7 @@ func (h *Hub) Handler() http.Handler {
 			panic(http.ErrAbortHandler)
 		}
 	})
-	return authorize(mux)
+	return mux
 }
 
 type transferWriter struct {
